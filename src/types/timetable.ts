@@ -2,7 +2,7 @@ export type SessionType = "Lecture" | "Tutorial" | "Workshop" | "Lab" | "Other";
 
 export type AttendanceStatus = "unmarked" | "attended" | "missed" | "caught_up";
 
-export type TabKey = "today" | "catch-up" | "stats" | "settings";
+export type TabKey = "today" | "calendar" | "catch-up" | "stats" | "settings";
 
 export interface TimetableSession {
   id: string;

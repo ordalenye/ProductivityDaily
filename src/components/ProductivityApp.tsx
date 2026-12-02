@@ -5,6 +5,7 @@ import {
   AlertCircle,
   BarChart3,
   CalendarCheck2,
+  CalendarDays,
   CheckCircle2,
   PlayCircle,
   Settings,
@@ -32,6 +33,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { usePWA } from "@/hooks/usePWA";
 import { AuthGate } from "./AuthGate";
 import { TodayTab } from "./TodayTab";
+import { CalendarTab } from "./CalendarTab";
 import { CatchUpTab } from "./CatchUpTab";
 import { StatsTab } from "./StatsTab";
 import { SettingsTab, type SyncActionResult } from "./SettingsTab";
@@ -44,7 +46,13 @@ function storageKeysForUser(userId: string) {
   };
 }
 
-const VALID_TABS: TabKey[] = ["today", "catch-up", "stats", "settings"];
+const VALID_TABS: TabKey[] = [
+  "today",
+  "calendar",
+  "catch-up",
+  "stats",
+  "settings",
+];
 
 interface ToastState {
   id: number;
@@ -409,6 +417,7 @@ export function ProductivityApp() {
     badge?: number;
   }[] = [
     { key: "today", label: "Today", icon: CalendarCheck2 },
+    { key: "calendar", label: "Calendar", icon: CalendarDays },
     {
       key: "catch-up",
       label: "Catch-Up",
@@ -477,6 +486,9 @@ export function ProductivityApp() {
             pwa={pwa}
           />
         )}
+        {activeTab === "calendar" && (
+          <CalendarTab sessions={sessions} onSetStatus={handleSetStatus} />
+        )}
         {activeTab === "catch-up" && (
           <CatchUpTab
             sessions={sessions}
@@ -510,7 +522,7 @@ export function ProductivityApp() {
         aria-label="Primary navigation"
         className="pb-safe fixed inset-x-0 bottom-0 z-30 mx-auto max-w-md border-t border-white/10 bg-zinc-950/85 backdrop-blur-xl"
       >
-        <div className="grid grid-cols-4 px-2 pt-2">
+        <div className="grid grid-cols-5 px-1 pt-2">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.key;
