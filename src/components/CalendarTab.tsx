@@ -54,6 +54,12 @@ const STATUS_BLOCK_STYLES: Record<
     dot: "bg-purple-400",
     label: "Caught Up",
   },
+  binned: {
+    card: "border-zinc-500/40 bg-zinc-800/40 text-zinc-400 hover:bg-zinc-800/60",
+    accent: "bg-zinc-500",
+    dot: "bg-zinc-500",
+    label: "Binned",
+  },
 };
 
 function toLocalISO(date: Date): string {

@@ -1,6 +1,11 @@
 export type SessionType = "Lecture" | "Tutorial" | "Workshop" | "Lab" | "Other";
 
-export type AttendanceStatus = "unmarked" | "attended" | "missed" | "caught_up";
+export type AttendanceStatus =
+  | "unmarked"
+  | "attended"
+  | "missed"
+  | "caught_up"
+  | "binned";
 
 export type TabKey = "today" | "calendar" | "catch-up" | "stats" | "settings";
 

@@ -10,6 +10,7 @@ export function normalizeAttendanceStatus(
     status === "attended" ||
     status === "missed" ||
     status === "caught_up" ||
+    status === "binned" ||
     status === "unmarked"
   ) {
     return status;

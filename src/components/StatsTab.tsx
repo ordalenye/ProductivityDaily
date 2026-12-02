@@ -25,7 +25,9 @@ function getHealthTextColor(percent: number): string {
 }
 
 export function StatsTab({ sessions }: StatsTabProps) {
-  const logged = sessions.filter((s) => s.status !== "unmarked");
+  const logged = sessions.filter(
+    (s) => s.status !== "unmarked" && s.status !== "binned"
+  );
   const attended = logged.filter((s) => s.status === "attended").length;
   const caughtUp = logged.filter((s) => s.status === "caught_up").length;
   const missed = logged.filter((s) => s.status === "missed").length;
