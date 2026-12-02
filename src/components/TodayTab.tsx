@@ -27,9 +27,15 @@ interface TodayTabProps {
   sessions: TimetableSession[];
   onSetStatus: (id: string, status: AttendanceStatus) => void;
   pwa: PWAState;
+  devMode: boolean;
 }
 
-export function TodayTab({ sessions, onSetStatus, pwa }: TodayTabProps) {
+export function TodayTab({
+  sessions,
+  onSetStatus,
+  pwa,
+  devMode,
+}: TodayTabProps) {
   const [dayOffset, setDayOffset] = useState(0);
 
   const todayISO = getRelativeDateISO(0);
@@ -140,33 +146,35 @@ export function TodayTab({ sessions, onSetStatus, pwa }: TodayTabProps) {
           </div>
         </div>
 
-        <div className="mt-3.5 flex flex-wrap items-center gap-2">
-          {pwa.morningEnabled ? (
-            <button
-              type="button"
-              onClick={() =>
-                pwa.sendTestNotification(
-                  `You have ${todaySessions.length} sessions today starting at ${
-                    todaySessions[0]?.startTime ?? "09:00"
-                  }.`
-                )
-              }
-              className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-2 rounded-xl border border-indigo-400/30 bg-indigo-500/20 px-4 py-2 text-xs font-semibold text-indigo-200 transition active:scale-[0.98] hover:bg-indigo-500/30"
-            >
-              <Sparkles className="h-4 w-4" />
-              Send Test Morning Notification
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={pwa.enableMorningNotifications}
-              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-indigo-500 px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-indigo-500/25 transition active:scale-[0.98] hover:bg-indigo-400"
-            >
-              <Bell className="h-4 w-4" />
-              Enable Morning Notifications
-            </button>
-          )}
-        </div>
+        {(!pwa.morningEnabled || devMode) && (
+          <div className="mt-3.5 flex flex-wrap items-center gap-2">
+            {pwa.morningEnabled ? (
+              <button
+                type="button"
+                onClick={() =>
+                  pwa.sendTestNotification(
+                    `You have ${todaySessions.length} sessions today starting at ${
+                      todaySessions[0]?.startTime ?? "09:00"
+                    }.`
+                  )
+                }
+                className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-2 rounded-xl border border-amber-400/35 bg-amber-500/15 px-4 py-2 text-xs font-semibold text-amber-200 transition active:scale-[0.98] hover:bg-amber-500/25"
+              >
+                <Sparkles className="h-4 w-4" />
+                Send Test Morning Notification
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={pwa.enableMorningNotifications}
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-indigo-500 px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-indigo-500/25 transition active:scale-[0.98] hover:bg-indigo-400"
+              >
+                <Bell className="h-4 w-4" />
+                Enable Morning Notifications
+              </button>
+            )}
+          </div>
+        )}
 
         {pwa.feedbackMessage && (
           <p className="mt-2.5 rounded-lg border border-white/10 bg-zinc-950/70 px-3 py-2 text-xs leading-relaxed text-zinc-300">

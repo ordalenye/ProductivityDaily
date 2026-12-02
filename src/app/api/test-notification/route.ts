@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
+import { isDevEmail } from "@/lib/devMode";
 import {
   getAdminFirestore,
-  verifyRequestUserId,
+  verifyRequestUser,
 } from "@/lib/firebaseAdmin";
 import { normalizeAttendanceStatus } from "@/lib/mergeSessions";
 import {
@@ -20,13 +21,25 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
-  const userId = await verifyRequestUserId(request);
-  if (!userId) {
+  const verifiedUser = await verifyRequestUser(request);
+  if (!verifiedUser) {
     return NextResponse.json(
       { error: "Unauthorized. Please sign in with Google first." },
       { status: 401 }
     );
   }
+
+  if (
+    process.env.NEXT_PUBLIC_DEV_EMAILS?.trim() &&
+    !isDevEmail(verifiedUser.email)
+  ) {
+    return NextResponse.json(
+      { error: "Forbidden. Test notifications are restricted to developer accounts." },
+      { status: 403 }
+    );
+  }
+
+  const userId = verifiedUser.uid;
 
   if (!isWebPushConfigured()) {
     return NextResponse.json(

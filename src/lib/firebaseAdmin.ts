@@ -56,11 +56,11 @@ export function getAdminFirestore(): Firestore | null {
 }
 
 /**
- * Verifies the Bearer Firebase ID token from an API request and returns the authenticated user's UID.
+ * Verifies the Bearer Firebase ID token from an API request and returns the authenticated user's UID and email.
  */
-export async function verifyRequestUserId(
+export async function verifyRequestUser(
   request: Request
-): Promise<string | null> {
+): Promise<{ uid: string; email: string | null } | null> {
   const authHeader = request.headers.get("authorization") || "";
   if (!authHeader.startsWith("Bearer ")) return null;
 
@@ -72,8 +72,21 @@ export async function verifyRequestUserId(
 
   try {
     const decoded = await adminAuth.verifyIdToken(idToken);
-    return decoded.uid;
+    return {
+      uid: decoded.uid,
+      email: decoded.email ?? null,
+    };
   } catch {
     return null;
   }
+}
+
+/**
+ * Verifies the Bearer Firebase ID token from an API request and returns the authenticated user's UID.
+ */
+export async function verifyRequestUserId(
+  request: Request
+): Promise<string | null> {
+  const user = await verifyRequestUser(request);
+  return user?.uid ?? null;
 }

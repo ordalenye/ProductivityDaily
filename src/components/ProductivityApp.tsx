@@ -21,6 +21,7 @@ import {
   mergeSyncedSessions,
   normalizeAttendanceStatus,
 } from "@/lib/mergeSessions";
+import { isDevEmail } from "@/lib/devMode";
 import {
   loadCloudState,
   saveSessionsBatchToCloud,
@@ -77,6 +78,14 @@ export function ProductivityApp() {
   >("connecting");
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [devMode, setDevMode] = useState(false);
+
+  const isDevAccount = isDevEmail(auth.user?.email);
+  const devModeActive = isDevAccount && devMode;
+
+  useEffect(() => {
+    setDevMode(false);
+  }, [userId, isDevAccount]);
 
   const sessionsRef = useRef<TimetableSession[]>(sessions);
   const toastTimerRef = useRef<number | null>(null);
@@ -567,11 +576,27 @@ export function ProductivityApp() {
 
       {/* Main scrollable content */}
       <main className="pt-safe pb-nav-safe relative z-10 flex-1 px-4">
+        {devModeActive && (
+          <div className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-1.5 text-[11px] font-medium text-amber-200">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+              Developer Mode Active
+            </span>
+            <button
+              type="button"
+              onClick={() => setDevMode(false)}
+              className="rounded-md border border-amber-400/30 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-100 transition active:scale-95 hover:bg-amber-500/25"
+            >
+              Exit Dev
+            </button>
+          </div>
+        )}
         {activeTab === "today" && (
           <TodayTab
             sessions={sessions}
             onSetStatus={handleSetStatus}
             pwa={pwa}
+            devMode={devModeActive}
           />
         )}
         {activeTab === "calendar" && (
@@ -594,6 +619,9 @@ export function ProductivityApp() {
               photoURL: auth.user.photoURL,
             }}
             onSignOut={auth.signOut}
+            isDevAccount={isDevAccount}
+            devMode={devModeActive}
+            onToggleDevMode={() => setDevMode((prev) => !prev)}
             icsUrl={icsUrl}
             lastSyncedAt={lastSyncedAt}
             cloudStatus={cloudStatus}
