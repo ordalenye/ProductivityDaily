@@ -624,11 +624,11 @@ export function CalendarTab({ sessions, onSetStatus }: CalendarTabProps) {
   // Event Detail & Quick Status Modal
   const detailModal = selectedSession && (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-3 backdrop-blur-sm sm:items-center"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
       onClick={() => setSelectedSessionId(null)}
     >
       <div
-        className="w-full max-w-sm rounded-2xl border border-white/15 bg-zinc-900 p-4 shadow-2xl"
+        className="max-h-[85dvh] w-full max-w-sm overflow-y-auto rounded-2xl border border-white/15 bg-zinc-900 p-4 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-2">
