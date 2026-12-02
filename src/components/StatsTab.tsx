@@ -12,12 +12,6 @@ function getPercent(attended: number, total: number): number {
   return Math.round((attended / total) * 100);
 }
 
-function getHealthBarColor(percent: number): string {
-  if (percent >= 80) return "bg-emerald-400";
-  if (percent >= 65) return "bg-amber-400";
-  return "bg-rose-400";
-}
-
 function getHealthTextColor(percent: number): string {
   if (percent >= 80) return "text-emerald-300";
   if (percent >= 65) return "text-amber-300";
@@ -57,12 +51,17 @@ export function StatsTab({ sessions }: StatsTabProps) {
     const typeCaughtUp = typeLogged.filter(
       (s) => s.status === "caught_up"
     ).length;
+    const total = typeLogged.length;
+    const completed = typeAttended + typeCaughtUp;
     return {
       type,
       attended: typeAttended,
       caughtUp: typeCaughtUp,
-      total: typeLogged.length,
-      percent: getPercent(typeAttended, typeLogged.length),
+      completed,
+      total,
+      attendedWidth: total > 0 ? (typeAttended / total) * 100 : 0,
+      caughtUpWidth: total > 0 ? (typeCaughtUp / total) * 100 : 0,
+      percent: getPercent(completed, total),
     };
   });
 
@@ -98,10 +97,16 @@ export function StatsTab({ sessions }: StatsTabProps) {
   }
 
   const byModule = Array.from(moduleMap.values())
-    .map((m) => ({
-      ...m,
-      percent: getPercent(m.attended, m.total),
-    }))
+    .map((m) => {
+      const completed = m.attended + m.caughtUp;
+      return {
+        ...m,
+        completed,
+        attendedWidth: m.total > 0 ? (m.attended / m.total) * 100 : 0,
+        caughtUpWidth: m.total > 0 ? (m.caughtUp / m.total) * 100 : 0,
+        percent: getPercent(completed, m.total),
+      };
+    })
     .sort((a, b) => b.percent - a.percent || a.code.localeCompare(b.code));
 
   return (
@@ -233,13 +238,20 @@ export function StatsTab({ sessions }: StatsTabProps) {
 
       {/* Breakdown by Session Type */}
       <section className="rounded-2xl border border-white/[0.08] bg-zinc-900/80 p-5">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-zinc-100">
             By Session Type
           </h2>
-          <span className="text-[11px] text-zinc-400">
-            Lecture · Tutorial · Workshop · Lab · Other
-          </span>
+          <div className="flex items-center gap-3 text-[11px] text-zinc-400">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-emerald-400" />
+              Live
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-sky-400" />
+              Caught up
+            </span>
+          </div>
         </div>
 
         <div className="mt-4 space-y-3.5">
@@ -264,18 +276,26 @@ export function StatsTab({ sessions }: StatsTabProps) {
                   </div>
                   <div className="flex items-center gap-2 tabular-nums">
                     <span className="text-zinc-400">
-                      {item.attended}/{item.total}
+                      {item.completed}/{item.total}
                     </span>
                     <span className="w-9 text-right font-semibold text-zinc-100">
                       {item.percent}%
                     </span>
                   </div>
                 </div>
-                <div className="h-2 overflow-hidden rounded-full bg-zinc-800">
-                  <div
-                    className={`h-full rounded-full transition-all duration-500 ${style.bar}`}
-                    style={{ width: `${item.percent}%` }}
-                  />
+                <div className="flex h-2 overflow-hidden rounded-full bg-zinc-800">
+                  {item.attendedWidth > 0 && (
+                    <div
+                      className="h-full bg-emerald-400 transition-all duration-500"
+                      style={{ width: `${item.attendedWidth}%` }}
+                    />
+                  )}
+                  {item.caughtUpWidth > 0 && (
+                    <div
+                      className="h-full bg-sky-400 transition-all duration-500"
+                      style={{ width: `${item.caughtUpWidth}%` }}
+                    />
+                  )}
                 </div>
               </div>
             );
@@ -315,19 +335,27 @@ export function StatsTab({ sessions }: StatsTabProps) {
                 </span>
               </div>
 
-              <div className="h-2 overflow-hidden rounded-full bg-zinc-800">
-                <div
-                  className={`h-full rounded-full transition-all duration-500 ${getHealthBarColor(
-                    mod.percent
-                  )}`}
-                  style={{ width: `${mod.percent}%` }}
-                />
+              <div className="flex h-2 overflow-hidden rounded-full bg-zinc-800">
+                {mod.attendedWidth > 0 && (
+                  <div
+                    className="h-full bg-emerald-400 transition-all duration-500"
+                    style={{ width: `${mod.attendedWidth}%` }}
+                  />
+                )}
+                {mod.caughtUpWidth > 0 && (
+                  <div
+                    className="h-full bg-sky-400 transition-all duration-500"
+                    style={{ width: `${mod.caughtUpWidth}%` }}
+                  />
+                )}
               </div>
 
               <div className="flex items-center justify-between text-[11px] text-zinc-400">
                 <span>
-                  {mod.attended}/{mod.total} attended
-                  {mod.caughtUp > 0 ? ` · ${mod.caughtUp} caught up` : ""}
+                  {mod.completed}/{mod.total} completed
+                  {mod.caughtUp > 0
+                    ? ` (${mod.attended} live · ${mod.caughtUp} caught up)`
+                    : ""}
                 </span>
                 {mod.missed > 0 ? (
                   <span className="text-rose-300/90">
