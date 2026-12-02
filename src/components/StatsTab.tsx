@@ -1,5 +1,7 @@
 "use client";
 
+import { useState } from "react";
+import { ChevronDown } from "lucide-react";
 import type { TimetableSession } from "@/types/timetable";
 import { SESSION_TYPE_ORDER, SESSION_TYPE_STYLES } from "./sessionStyles";
 
@@ -19,6 +21,10 @@ function getHealthTextColor(percent: number): string {
 }
 
 export function StatsTab({ sessions }: StatsTabProps) {
+  const [expandedModuleCode, setExpandedModuleCode] = useState<string | null>(
+    null
+  );
+
   const logged = sessions.filter(
     (s) => s.status !== "unmarked" && s.status !== "binned"
   );
@@ -99,12 +105,36 @@ export function StatsTab({ sessions }: StatsTabProps) {
   const byModule = Array.from(moduleMap.values())
     .map((m) => {
       const completed = m.attended + m.caughtUp;
+      const modSessions = logged.filter((s) => s.moduleCode === m.code);
+      const typeBreakdown = SESSION_TYPE_ORDER.map((type) => {
+        const typeSessions = modSessions.filter((s) => s.type === type);
+        const typeAttended = typeSessions.filter(
+          (s) => s.status === "attended"
+        ).length;
+        const typeCaughtUp = typeSessions.filter(
+          (s) => s.status === "caught_up"
+        ).length;
+        const total = typeSessions.length;
+        const typeCompleted = typeAttended + typeCaughtUp;
+        return {
+          type,
+          attended: typeAttended,
+          caughtUp: typeCaughtUp,
+          completed: typeCompleted,
+          total,
+          attendedWidth: total > 0 ? (typeAttended / total) * 100 : 0,
+          caughtUpWidth: total > 0 ? (typeCaughtUp / total) * 100 : 0,
+          percent: getPercent(typeCompleted, total),
+        };
+      }).filter((t) => t.total > 0);
+
       return {
         ...m,
         completed,
         attendedWidth: m.total > 0 ? (m.attended / m.total) * 100 : 0,
         caughtUpWidth: m.total > 0 ? (m.caughtUp / m.total) * 100 : 0,
         percent: getPercent(completed, m.total),
+        typeBreakdown,
       };
     })
     .sort((a, b) => b.percent - a.percent || a.code.localeCompare(b.code));
@@ -305,68 +335,170 @@ export function StatsTab({ sessions }: StatsTabProps) {
 
       {/* Breakdown by Module / Course */}
       <section className="rounded-2xl border border-white/[0.08] bg-zinc-900/80 p-5">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-zinc-100">
-            By Module / Course
-          </h2>
-          <span className="text-[11px] text-zinc-400">
-            {byModule.length} modules
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-zinc-100">
+              By Module / Course
+            </h2>
+            <p className="mt-0.5 text-[11px] text-zinc-500">
+              Tap a module to view its session type breakdown
+            </p>
+          </div>
+          <span className="shrink-0 text-[11px] text-zinc-400">
+            {byModule.length} module{byModule.length === 1 ? "" : "s"}
           </span>
         </div>
 
-        <div className="mt-4 space-y-4">
-          {byModule.map((mod) => (
-            <div key={mod.code} className="space-y-1.5">
-              <div className="flex items-baseline justify-between gap-2">
-                <div className="min-w-0">
-                  <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[11px] font-semibold text-zinc-200">
-                    {mod.code}
-                  </span>
-                  <span className="ml-2 truncate text-xs font-medium text-zinc-300">
-                    {mod.name}
-                  </span>
-                </div>
-                <span
-                  className={`shrink-0 text-xs font-bold tabular-nums ${getHealthTextColor(
-                    mod.percent
-                  )}`}
+        <div className="mt-4 space-y-2.5">
+          {byModule.map((mod) => {
+            const isExpanded = expandedModuleCode === mod.code;
+
+            return (
+              <div
+                key={mod.code}
+                className={`rounded-xl border transition-colors ${
+                  isExpanded
+                    ? "border-indigo-400/30 bg-zinc-950/60"
+                    : "border-white/[0.05] bg-zinc-950/30 hover:border-white/10"
+                }`}
+              >
+                <button
+                  type="button"
+                  aria-expanded={isExpanded}
+                  onClick={() =>
+                    setExpandedModuleCode((prev) =>
+                      prev === mod.code ? null : mod.code
+                    )
+                  }
+                  className="w-full space-y-1.5 p-3 text-left transition active:scale-[0.99]"
                 >
-                  {mod.percent}%
-                </span>
-              </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center">
+                      <span className="shrink-0 rounded bg-zinc-800 px-1.5 py-0.5 text-[11px] font-semibold text-zinc-200">
+                        {mod.code}
+                      </span>
+                      <span className="ml-2 truncate text-xs font-medium text-zinc-300">
+                        {mod.name}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span
+                        className={`text-xs font-bold tabular-nums ${getHealthTextColor(
+                          mod.percent
+                        )}`}
+                      >
+                        {mod.percent}%
+                      </span>
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 text-zinc-500 transition-transform duration-200 ${
+                          isExpanded ? "rotate-180 text-indigo-300" : ""
+                        }`}
+                      />
+                    </div>
+                  </div>
 
-              <div className="flex h-2 overflow-hidden rounded-full bg-zinc-800">
-                {mod.attendedWidth > 0 && (
-                  <div
-                    className="h-full bg-emerald-400 transition-all duration-500"
-                    style={{ width: `${mod.attendedWidth}%` }}
-                  />
-                )}
-                {mod.caughtUpWidth > 0 && (
-                  <div
-                    className="h-full bg-sky-400 transition-all duration-500"
-                    style={{ width: `${mod.caughtUpWidth}%` }}
-                  />
-                )}
-              </div>
+                  <div className="flex h-2 overflow-hidden rounded-full bg-zinc-800">
+                    {mod.attendedWidth > 0 && (
+                      <div
+                        className="h-full bg-emerald-400 transition-all duration-500"
+                        style={{ width: `${mod.attendedWidth}%` }}
+                      />
+                    )}
+                    {mod.caughtUpWidth > 0 && (
+                      <div
+                        className="h-full bg-sky-400 transition-all duration-500"
+                        style={{ width: `${mod.caughtUpWidth}%` }}
+                      />
+                    )}
+                  </div>
 
-              <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                <span>
-                  {mod.completed}/{mod.total} completed
-                  {mod.caughtUp > 0
-                    ? ` (${mod.attended} live · ${mod.caughtUp} caught up)`
-                    : ""}
-                </span>
-                {mod.missed > 0 ? (
-                  <span className="text-rose-300/90">
-                    {mod.missed} in Catch-Up
-                  </span>
-                ) : (
-                  <span className="text-emerald-400/90">On track</span>
+                  <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                    <span>
+                      {mod.completed}/{mod.total} completed
+                      {mod.caughtUp > 0
+                        ? ` (${mod.attended} live · ${mod.caughtUp} caught up)`
+                        : ""}
+                    </span>
+                    {mod.missed > 0 ? (
+                      <span className="text-rose-300/90">
+                        {mod.missed} in Catch-Up
+                      </span>
+                    ) : (
+                      <span className="text-emerald-400/90">On track</span>
+                    )}
+                  </div>
+                </button>
+
+                {isExpanded && mod.typeBreakdown.length > 0 && (
+                  <div className="border-t border-white/[0.06] px-3 pb-3 pt-2.5">
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                        Session Type Breakdown
+                      </span>
+                      <div className="flex items-center gap-2.5 text-[10px] text-zinc-500">
+                        <span className="inline-flex items-center gap-1">
+                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                          Live
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
+                          Caught up
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {mod.typeBreakdown.map((item) => {
+                        const style = SESSION_TYPE_STYLES[item.type];
+                        return (
+                          <div key={item.type} className="space-y-1">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${style.dot}`}
+                                  aria-hidden="true"
+                                />
+                                <span className="font-medium text-zinc-300">
+                                  {item.type}
+                                </span>
+                                {item.caughtUp > 0 && (
+                                  <span className="text-[10px] text-sky-300/90">
+                                    +{item.caughtUp} caught up
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 tabular-nums">
+                                <span className="text-zinc-400">
+                                  {item.completed}/{item.total}
+                                </span>
+                                <span className="w-8 text-right font-semibold text-zinc-200">
+                                  {item.percent}%
+                                </span>
+                              </div>
+                            </div>
+                            <div className="flex h-1.5 overflow-hidden rounded-full bg-zinc-800">
+                              {item.attendedWidth > 0 && (
+                                <div
+                                  className="h-full bg-emerald-400 transition-all duration-500"
+                                  style={{ width: `${item.attendedWidth}%` }}
+                                />
+                              )}
+                              {item.caughtUpWidth > 0 && (
+                                <div
+                                  className="h-full bg-sky-400 transition-all duration-500"
+                                  style={{ width: `${item.caughtUpWidth}%` }}
+                                />
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
                 )}
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </section>
     </div>
