@@ -22,14 +22,35 @@ interface CatchUpTabProps {
   sessions: TimetableSession[];
   onSetStatus: (id: string, status: AttendanceStatus) => void;
   onUpdateNotes: (id: string, notes: string) => void;
+  onClearSection: (section: "caught_up" | "binned") => void;
 }
 
 type FilterOption = "All" | SessionType;
+
+const RETENTION_DAYS = 3;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const RETENTION_MS = RETENTION_DAYS * DAY_MS;
+
+function getDaysUntilDeletion(statusUpdatedAt?: string): number {
+  if (!statusUpdatedAt) return RETENTION_DAYS;
+  const ts = Date.parse(statusUpdatedAt);
+  if (Number.isNaN(ts)) return RETENTION_DAYS;
+  const remaining = RETENTION_MS - (Date.now() - ts);
+  return Math.max(1, Math.ceil(remaining / DAY_MS));
+}
+
+function isExpiredFromCatchUp(statusUpdatedAt?: string): boolean {
+  if (!statusUpdatedAt) return false;
+  const ts = Date.parse(statusUpdatedAt);
+  if (Number.isNaN(ts)) return false;
+  return Date.now() - ts >= RETENTION_MS;
+}
 
 export function CatchUpTab({
   sessions,
   onSetStatus,
   onUpdateNotes,
+  onClearSection,
 }: CatchUpTabProps) {
   const [filter, setFilter] = useState<FilterOption>("All");
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
@@ -47,13 +68,23 @@ export function CatchUpTab({
       : allMissed.filter((s) => s.type === filter);
 
   const recentlyCaughtUp = sessions
-    .filter((s) => s.status === "caught_up")
+    .filter(
+      (s) =>
+        s.status === "caught_up" &&
+        !s.archivedFromCatchUp &&
+        !isExpiredFromCatchUp(s.statusUpdatedAt)
+    )
     .sort((a, b) =>
       `${b.date}T${b.startTime}`.localeCompare(`${a.date}T${a.startTime}`)
     );
 
   const binnedSessions = sessions
-    .filter((s) => s.status === "binned")
+    .filter(
+      (s) =>
+        s.status === "binned" &&
+        !s.archivedFromCatchUp &&
+        !isExpiredFromCatchUp(s.statusUpdatedAt)
+    )
     .sort((a, b) =>
       `${b.date}T${b.startTime}`.localeCompare(`${a.date}T${a.startTime}`)
     );
@@ -272,43 +303,63 @@ export function CatchUpTab({
             <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
               Caught Up ({recentlyCaughtUp.length})
             </h2>
+            <button
+              type="button"
+              onClick={() => onClearSection("caught_up")}
+              className="rounded-lg border border-white/10 bg-zinc-900/80 px-2.5 py-1 text-[11px] font-medium text-zinc-400 transition active:scale-95 hover:border-rose-500/30 hover:text-rose-200"
+            >
+              Clear
+            </button>
           </div>
 
           <div className="space-y-2">
-            {recentlyCaughtUp.map((session) => (
-              <div
-                key={session.id}
-                className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-zinc-900/45 px-3.5 py-3"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
-                    <span className="font-semibold text-zinc-300">
-                      {session.moduleCode}
-                    </span>
-                    <span>·</span>
-                    <span>{session.type}</span>
-                    <span>·</span>
-                    <span>{formatShortDate(session.date)}</span>
-                  </div>
-                  <p className="mt-0.5 truncate text-xs font-medium text-zinc-300 line-through decoration-zinc-600">
-                    {session.title}
-                  </p>
-                </div>
+            {recentlyCaughtUp.map((session) => {
+              const daysLeft = getDaysUntilDeletion(session.statusUpdatedAt);
 
-                <button
-                  type="button"
-                  onClick={() => onSetStatus(session.id, "missed")}
-                  aria-label={`Return ${session.title} to Catch-Up queue`}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/10 bg-zinc-950/70 px-2.5 py-1.5 text-[11px] font-medium text-zinc-400 transition hover:text-zinc-200"
+              return (
+                <div
+                  key={session.id}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-zinc-900/45 px-3.5 py-3"
                 >
-                  <RotateCcw className="h-3 w-3" />
-                  Undo
-                </button>
-              </div>
-            ))}
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+                      <span className="font-semibold text-zinc-300">
+                        {session.moduleCode}
+                      </span>
+                      <span>·</span>
+                      <span>{session.type}</span>
+                      <span>·</span>
+                      <span>{formatShortDate(session.date)}</span>
+                    </div>
+                    <p className="mt-0.5 truncate text-xs font-medium text-zinc-300 line-through decoration-zinc-600">
+                      {session.title}
+                    </p>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span
+                      title={`Auto-deletes in ${daysLeft} day${daysLeft === 1 ? "" : "s"}`}
+                      className="text-[10px] font-medium tabular-nums text-zinc-500"
+                    >
+                      {daysLeft}d left
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onSetStatus(session.id, "missed")}
+                      aria-label={`Return ${session.title} to Catch-Up queue`}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/10 bg-zinc-950/70 px-2.5 py-1.5 text-[11px] font-medium text-zinc-400 transition hover:text-zinc-200"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      Undo
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </section>
       )}
+
       {/* Binned (Non-mandatory) */}
       {binnedSessions.length > 0 && (
         <section className="space-y-2.5 pt-2">
@@ -316,40 +367,59 @@ export function CatchUpTab({
             <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
               Binned ({binnedSessions.length})
             </h2>
+            <button
+              type="button"
+              onClick={() => onClearSection("binned")}
+              className="rounded-lg border border-white/10 bg-zinc-900/80 px-2.5 py-1 text-[11px] font-medium text-zinc-400 transition active:scale-95 hover:border-rose-500/30 hover:text-rose-200"
+            >
+              Clear
+            </button>
           </div>
 
           <div className="space-y-2">
-            {binnedSessions.map((session) => (
-              <div
-                key={session.id}
-                className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.05] bg-zinc-900/35 px-3.5 py-3"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 text-[11px] text-zinc-500">
-                    <span className="font-semibold text-zinc-400">
-                      {session.moduleCode}
-                    </span>
-                    <span>·</span>
-                    <span>{session.type}</span>
-                    <span>·</span>
-                    <span>{formatShortDate(session.date)}</span>
-                  </div>
-                  <p className="mt-0.5 truncate text-xs font-medium text-zinc-400 line-through decoration-zinc-600">
-                    {session.title}
-                  </p>
-                </div>
+            {binnedSessions.map((session) => {
+              const daysLeft = getDaysUntilDeletion(session.statusUpdatedAt);
 
-                <button
-                  type="button"
-                  onClick={() => onSetStatus(session.id, "missed")}
-                  aria-label={`Restore ${session.title} to Catch-Up queue`}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/10 bg-zinc-950/70 px-2.5 py-1.5 text-[11px] font-medium text-zinc-400 transition hover:text-zinc-200"
+              return (
+                <div
+                  key={session.id}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.05] bg-zinc-900/35 px-3.5 py-3"
                 >
-                  <RotateCcw className="h-3 w-3" />
-                  Restore
-                </button>
-              </div>
-            ))}
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-[11px] text-zinc-500">
+                      <span className="font-semibold text-zinc-400">
+                        {session.moduleCode}
+                      </span>
+                      <span>·</span>
+                      <span>{session.type}</span>
+                      <span>·</span>
+                      <span>{formatShortDate(session.date)}</span>
+                    </div>
+                    <p className="mt-0.5 truncate text-xs font-medium text-zinc-400 line-through decoration-zinc-600">
+                      {session.title}
+                    </p>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span
+                      title={`Auto-deletes in ${daysLeft} day${daysLeft === 1 ? "" : "s"}`}
+                      className="text-[10px] font-medium tabular-nums text-zinc-500"
+                    >
+                      {daysLeft}d left
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onSetStatus(session.id, "missed")}
+                      aria-label={`Restore ${session.title} to Catch-Up queue`}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/10 bg-zinc-950/70 px-2.5 py-1.5 text-[11px] font-medium text-zinc-400 transition hover:text-zinc-200"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      Restore
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </section>
       )}

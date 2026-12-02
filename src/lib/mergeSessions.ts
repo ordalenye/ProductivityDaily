@@ -37,16 +37,28 @@ export function mergeSyncedSessions(
 } {
   const existingById = new Map<
     string,
-    { status: AttendanceStatus; notes?: string }
+    {
+      status: AttendanceStatus;
+      statusUpdatedAt?: string;
+      archivedFromCatchUp?: boolean;
+      notes?: string;
+    }
   >();
   const existingByFallbackKey = new Map<
     string,
-    { status: AttendanceStatus; notes?: string }
+    {
+      status: AttendanceStatus;
+      statusUpdatedAt?: string;
+      archivedFromCatchUp?: boolean;
+      notes?: string;
+    }
   >();
 
   for (const existing of existingSessions) {
     const entry = {
       status: normalizeAttendanceStatus(existing.status),
+      statusUpdatedAt: existing.statusUpdatedAt,
+      archivedFromCatchUp: existing.archivedFromCatchUp,
       notes: existing.notes,
     };
     existingById.set(existing.id, entry);
@@ -78,6 +90,8 @@ export function mergeSyncedSessions(
     return {
       ...incoming,
       status: existingMatch?.status ?? "unmarked",
+      statusUpdatedAt: existingMatch?.statusUpdatedAt,
+      archivedFromCatchUp: existingMatch?.archivedFromCatchUp,
       notes: existingMatch?.notes ?? incoming.notes ?? "",
     };
   });

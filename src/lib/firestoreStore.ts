@@ -77,7 +77,9 @@ export async function loadCloudState(userId: string): Promise<LoadedCloudState> 
 
   const sessions: TimetableSession[] = [];
   sessionsSnap.forEach((docSnap) => {
-    const data = docSnap.data() as Partial<TimetableSession>;
+    const data = docSnap.data() as Partial<TimetableSession> & {
+      updatedAt?: string;
+    };
     if (!data.id || !data.title || !data.date) return;
     sessions.push({
       id: data.id,
@@ -97,6 +99,8 @@ export async function loadCloudState(userId: string): Promise<LoadedCloudState> 
       isRecurring: data.isRecurring,
       source: data.source,
       status: normalizeAttendanceStatus(data.status),
+      statusUpdatedAt: data.statusUpdatedAt ?? data.updatedAt,
+      archivedFromCatchUp: data.archivedFromCatchUp ?? false,
       notes: data.notes ?? "",
       resourceHint: data.resourceHint,
     });
@@ -169,12 +173,15 @@ export async function upsertSessionStatusInCloud(
     toFirestoreDocId(session.id)
   );
 
+  const nowIso = new Date().toISOString();
   await setDoc(
     ref,
     stripUndefined({
       ...session,
       status,
-      updatedAt: new Date().toISOString(),
+      statusUpdatedAt: session.statusUpdatedAt ?? nowIso,
+      archivedFromCatchUp: session.archivedFromCatchUp ?? false,
+      updatedAt: nowIso,
     }),
     { merge: true }
   );

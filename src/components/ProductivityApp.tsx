@@ -54,6 +54,8 @@ const VALID_TABS: TabKey[] = [
   "settings",
 ];
 
+const CATCH_UP_RETENTION_MS = 3 * 24 * 60 * 60 * 1000;
+
 interface ToastState {
   id: number;
   variant: "success" | "error";
@@ -194,6 +196,40 @@ export function ProductivityApp() {
     }
   }, [sessions, userId, hydratedUserId]);
 
+  // Auto-delete (archive from Catch-Up) completed or binned items older than 3 days
+  useEffect(() => {
+    if (!userId || hydratedUserId !== userId) return;
+    const now = Date.now();
+    const expired: TimetableSession[] = [];
+
+    for (const s of sessions) {
+      if (
+        (s.status === "caught_up" || s.status === "binned") &&
+        !s.archivedFromCatchUp &&
+        s.statusUpdatedAt
+      ) {
+        const ts = Date.parse(s.statusUpdatedAt);
+        if (!Number.isNaN(ts) && now - ts >= CATCH_UP_RETENTION_MS) {
+          expired.push({ ...s, archivedFromCatchUp: true });
+        }
+      }
+    }
+
+    if (expired.length === 0) return;
+
+    const expiredIds = new Set(expired.map((s) => s.id));
+    setSessions((prev) =>
+      prev.map((s) =>
+        expiredIds.has(s.id) ? { ...s, archivedFromCatchUp: true } : s
+      )
+    );
+
+    saveSessionsBatchToCloud(userId, expired).catch((err: unknown) => {
+      setCloudStatus("error");
+      setCloudError(err instanceof Error ? err.message : String(err));
+    });
+  }, [sessions, userId, hydratedUserId]);
+
   // Show Google Sign-In Gate until authenticated
   if (auth.loading || !auth.user || !userId) {
     return (
@@ -208,15 +244,31 @@ export function ProductivityApp() {
 
   const handleSetStatus = (id: string, status: AttendanceStatus) => {
     const target = sessionsRef.current.find((s) => s.id === id);
+    const nowIso = new Date().toISOString();
+    const updatedTarget = target
+      ? {
+          ...target,
+          status,
+          statusUpdatedAt: nowIso,
+          archivedFromCatchUp: false,
+        }
+      : null;
 
     setSessions((prev) =>
       prev.map((session) =>
-        session.id === id ? { ...session, status } : session
+        session.id === id
+          ? {
+              ...session,
+              status,
+              statusUpdatedAt: nowIso,
+              archivedFromCatchUp: false,
+            }
+          : session
       )
     );
 
-    if (target) {
-      upsertSessionStatusInCloud(userId, target, status)
+    if (updatedTarget) {
+      upsertSessionStatusInCloud(userId, updatedTarget, status)
         .then((saved) => {
           if (saved) {
             setCloudStatus("connected");
@@ -228,6 +280,39 @@ export function ProductivityApp() {
           setCloudError(err instanceof Error ? err.message : String(err));
         });
     }
+  };
+
+  const handleClearCatchUpSection = (section: "caught_up" | "binned") => {
+    const targets = sessionsRef.current
+      .filter((s) => s.status === section && !s.archivedFromCatchUp)
+      .map((s) => ({ ...s, archivedFromCatchUp: true }));
+
+    if (targets.length === 0) return;
+
+    const targetIds = new Set(targets.map((s) => s.id));
+    setSessions((prev) =>
+      prev.map((s) =>
+        targetIds.has(s.id) ? { ...s, archivedFromCatchUp: true } : s
+      )
+    );
+
+    saveSessionsBatchToCloud(userId, targets)
+      .then((saved) => {
+        if (saved) {
+          setCloudStatus("connected");
+          setCloudError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        setCloudStatus("error");
+        setCloudError(err instanceof Error ? err.message : String(err));
+      });
+
+    showToast(
+      "success",
+      section === "caught_up" ? "Caught-Up Cleared" : "Binned Cleared",
+      `Removed ${targets.length} item${targets.length === 1 ? "" : "s"} from the list.`
+    );
   };
 
   const handleUpdateNotes = (id: string, notes: string) => {
@@ -497,6 +582,7 @@ export function ProductivityApp() {
             sessions={sessions}
             onSetStatus={handleSetStatus}
             onUpdateNotes={handleUpdateNotes}
+            onClearSection={handleClearCatchUpSection}
           />
         )}
         {activeTab === "stats" && <StatsTab sessions={sessions} />}

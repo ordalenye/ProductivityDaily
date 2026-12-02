@@ -32,6 +32,10 @@ export interface TimetableSession {
   isRecurring?: boolean;
   source?: "mock" | "ics";
   status: AttendanceStatus;
+  /** ISO timestamp when status was last changed (used for 3-day auto-clear in Catch-Up) */
+  statusUpdatedAt?: string;
+  /** True once cleared or auto-expired from the Catch-Up Completed/Binned lists */
+  archivedFromCatchUp?: boolean;
   /** User-authored notes for this session or catch-up item */
   notes?: string;
   /** Optional hint for lecture capture / slides in Catch-Up queue */
