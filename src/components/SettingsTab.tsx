@@ -9,9 +9,9 @@ import {
   Link2,
   LogOut,
   RefreshCw,
-  RotateCcw,
   ShieldCheck,
   Smartphone,
+  Trash2,
 } from "lucide-react";
 import type { PWAState } from "@/hooks/usePWA";
 
@@ -39,7 +39,7 @@ interface SettingsTabProps {
   cloudError: string | null;
   onSaveIcsUrl: (url: string) => void;
   onSyncNow: (url: string) => Promise<SyncActionResult>;
-  onResetMockData: () => void;
+  onWipeTimetable: () => Promise<void>;
   pwa: PWAState;
 }
 
@@ -52,7 +52,7 @@ export function SettingsTab({
   cloudError,
   onSaveIcsUrl,
   onSyncNow,
-  onResetMockData,
+  onWipeTimetable,
   pwa,
 }: SettingsTabProps) {
   const [draftUrl, setDraftUrl] = useState(icsUrl);
@@ -61,6 +61,8 @@ export function SettingsTab({
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [urlError, setUrlError] = useState<string | null>(null);
+  const [confirmingWipe, setConfirmingWipe] = useState(false);
+  const [wiping, setWiping] = useState(false);
   const [sendingTestPush, setSendingTestPush] = useState(false);
   const [testPushResult, setTestPushResult] = useState<{
     ok: boolean;
@@ -423,26 +425,72 @@ export function SettingsTab({
         )}
       </section>
 
-      {/* Mock Data Controls */}
-      <section className="rounded-2xl border border-white/[0.08] bg-zinc-900/60 p-4">
-        <div className="flex items-center justify-between gap-3">
+      {/* Wipe Timetable */}
+      <section className="rounded-2xl border border-rose-500/20 bg-rose-950/15 p-4">
+        <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 className="text-xs font-semibold text-zinc-200">
-              Mock Timetable Dataset
+            <h2 className="text-xs font-semibold text-rose-200">
+              Wipe Timetable
             </h2>
-            <p className="mt-0.5 text-[11px] text-zinc-400">
-              Restore the sample timetable, catch-up queue, and stats.
+            <p className="mt-0.5 text-[11px] leading-relaxed text-zinc-400">
+              Remove all sessions, attendance logs, and the linked calendar URL
+              from this account so you can reset or import a different
+              timetable.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onResetMockData}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-white/10 bg-zinc-950/80 px-3 py-2 text-xs font-medium text-zinc-300 transition active:scale-[0.98] hover:text-zinc-100"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Reset
-          </button>
+          {!confirmingWipe && (
+            <button
+              type="button"
+              onClick={() => setConfirmingWipe(true)}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/15 px-3 py-2 text-xs font-semibold text-rose-200 transition active:scale-[0.98] hover:bg-rose-500/25"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Wipe
+            </button>
+          )}
         </div>
+
+        {confirmingWipe && (
+          <div className="mt-3 rounded-xl border border-rose-500/25 bg-zinc-950/80 p-3">
+            <p className="text-xs font-medium text-rose-200">
+              Wipe your entire timetable from this account?
+            </p>
+            <p className="mt-0.5 text-[11px] text-zinc-400">
+              This deletes all saved sessions and clears your synced .ics URL.
+            </p>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={wiping}
+                onClick={() => setConfirmingWipe(false)}
+                className="flex min-h-[38px] items-center justify-center rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-300 transition active:scale-[0.98] hover:text-zinc-100 disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={wiping}
+                onClick={async () => {
+                  setWiping(true);
+                  try {
+                    await onWipeTimetable();
+                    setDraftUrl("");
+                    setSyncMessage(null);
+                    setSyncError(null);
+                    setUrlError(null);
+                    setConfirmingWipe(false);
+                  } finally {
+                    setWiping(false);
+                  }
+                }}
+                className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-rose-500 px-3 py-2 text-xs font-semibold text-white transition active:scale-[0.98] hover:bg-rose-400 disabled:opacity-60"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {wiping ? "Wiping..." : "Confirm Wipe"}
+              </button>
+            </div>
+          </div>
+        )}
       </section>
     </div>
   );

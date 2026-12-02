@@ -271,3 +271,41 @@ export async function saveSessionsBatchToCloud(
 
   return true;
 }
+
+/**
+ * Deletes every stored session under `users/{userId}/sessions` and clears the
+ * saved `.ics` URL and `lastSyncedAt` metadata on `users/{userId}`.
+ */
+export async function wipeAccountTimetableInCloud(
+  userId: string
+): Promise<boolean> {
+  const db = getFirestoreDb();
+  const userRef = getUserDocRef(userId);
+  const sessionsRef = getSessionsCollectionRef(userId);
+  if (!db || !userRef || !sessionsRef) return false;
+
+  const snapshot = await getDocs(sessionsRef);
+  const docs = snapshot.docs;
+  const CHUNK_SIZE = 450;
+
+  for (let i = 0; i < docs.length; i += CHUNK_SIZE) {
+    const chunk = docs.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const docSnap of chunk) {
+      batch.delete(docSnap.ref);
+    }
+    await batch.commit();
+  }
+
+  await setDoc(
+    userRef,
+    {
+      icsUrl: "",
+      lastSyncedAt: null,
+      updatedAt: new Date().toISOString(),
+    },
+    { merge: true }
+  );
+
+  return true;
+}

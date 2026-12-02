@@ -17,7 +17,6 @@ import type {
   TabKey,
   TimetableSession,
 } from "@/types/timetable";
-import { createMockTimetable } from "@/data/mockTimetable";
 import {
   mergeSyncedSessions,
   normalizeAttendanceStatus,
@@ -28,6 +27,7 @@ import {
   saveUserSettingsToCloud,
   upsertSessionNotesInCloud,
   upsertSessionStatusInCloud,
+  wipeAccountTimetableInCloud,
 } from "@/lib/firestoreStore";
 import { useAuth } from "@/hooks/useAuth";
 import { usePWA } from "@/hooks/usePWA";
@@ -66,9 +66,7 @@ export function ProductivityApp() {
   const userId = auth.user?.uid ?? null;
 
   const [activeTab, setActiveTab] = useState<TabKey>("today");
-  const [sessions, setSessions] = useState<TimetableSession[]>(() =>
-    createMockTimetable()
-  );
+  const [sessions, setSessions] = useState<TimetableSession[]>([]);
   const [icsUrl, setIcsUrl] = useState<string>("");
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [hydratedUserId, setHydratedUserId] = useState<string | null>(null);
@@ -122,7 +120,7 @@ export function ProductivityApp() {
       const storedSessions = window.localStorage.getItem(keys.sessions);
       if (storedSessions) {
         const parsed = JSON.parse(storedSessions) as TimetableSession[];
-        if (Array.isArray(parsed) && parsed.length > 0) {
+        if (Array.isArray(parsed)) {
           const normalized = parsed.map((item) => ({
             ...item,
             status: normalizeAttendanceStatus(item.status),
@@ -131,17 +129,15 @@ export function ProductivityApp() {
           sessionsRef.current = normalized;
         }
       } else {
-        const fresh = createMockTimetable();
-        setSessions(fresh);
-        sessionsRef.current = fresh;
+        setSessions([]);
+        sessionsRef.current = [];
       }
 
       setIcsUrl(window.localStorage.getItem(keys.icsUrl) ?? "");
       setLastSyncedAt(window.localStorage.getItem(keys.lastSynced) ?? null);
     } catch {
-      const fresh = createMockTimetable();
-      setSessions(fresh);
-      sessionsRef.current = fresh;
+      setSessions([]);
+      sessionsRef.current = [];
       setIcsUrl("");
       setLastSyncedAt(null);
     } finally {
@@ -172,10 +168,8 @@ export function ProductivityApp() {
         if (cloud.settings?.lastSyncedAt !== undefined) {
           setLastSyncedAt(cloud.settings.lastSyncedAt);
         }
-        if (cloud.sessions.length > 0) {
-          setSessions(cloud.sessions);
-          sessionsRef.current = cloud.sessions;
-        }
+        setSessions(cloud.sessions);
+        sessionsRef.current = cloud.sessions;
       })
       .catch((err: unknown) => {
         if (!cancelled) {
@@ -379,33 +373,42 @@ export function ProductivityApp() {
     }
   };
 
-  const handleResetMockData = () => {
+  const handleWipeTimetable = async () => {
     const keys = storageKeysForUser(userId);
-    const prevIds = sessionsRef.current.map((s) => s.id);
-    const fresh = createMockTimetable();
-    setSessions(fresh);
-    sessionsRef.current = fresh;
+    setSessions([]);
+    sessionsRef.current = [];
+    setIcsUrl("");
+    setLastSyncedAt(null);
+
     try {
-      window.localStorage.setItem(keys.sessions, JSON.stringify(fresh));
+      window.localStorage.setItem(keys.sessions, JSON.stringify([]));
+      window.localStorage.removeItem(keys.icsUrl);
+      window.localStorage.removeItem(keys.lastSynced);
     } catch {
-      // Ignore
+      // Ignore storage errors
     }
 
-    const freshIds = new Set(fresh.map((s) => s.id));
-    const removeIds = prevIds.filter((id) => !freshIds.has(id));
-    saveSessionsBatchToCloud(userId, fresh, { removeIds })
-      .then((saved) => {
-        if (saved) {
-          setCloudStatus("connected");
-          setCloudError(null);
-        }
-      })
-      .catch((err: unknown) => {
-        setCloudStatus("error");
-        setCloudError(err instanceof Error ? err.message : String(err));
-      });
-
-    showToast("success", "Mock Timetable Restored", "Sample sessions loaded.");
+    try {
+      const wiped = await wipeAccountTimetableInCloud(userId);
+      if (wiped) {
+        setCloudStatus("connected");
+        setCloudError(null);
+      }
+      showToast(
+        "success",
+        "Timetable Wiped",
+        "All sessions and your calendar URL have been cleared from this account."
+      );
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      setCloudStatus("error");
+      setCloudError(message);
+      showToast(
+        "error",
+        "Cloud Wipe Failed",
+        "Cleared locally, but could not finish clearing Firestore."
+      );
+    }
   };
 
   const missedCount = sessions.filter((s) => s.status === "missed").length;
@@ -511,7 +514,7 @@ export function ProductivityApp() {
             cloudError={cloudError}
             onSaveIcsUrl={handleSaveIcsUrl}
             onSyncNow={handleSyncNow}
-            onResetMockData={handleResetMockData}
+            onWipeTimetable={handleWipeTimetable}
             pwa={pwa}
           />
         )}

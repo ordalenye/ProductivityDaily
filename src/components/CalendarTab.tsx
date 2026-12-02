@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Check,
   CheckCircle2,
@@ -158,6 +158,25 @@ export function CalendarTab({ sessions, onSetStatus }: CalendarTabProps) {
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(
     null
   );
+  const [swipeOffset, setSwipeOffset] = useState(0);
+  const [isSwiping, setIsSwiping] = useState(false);
+
+  const swipeRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    lastX: number;
+    startTime: number;
+    axis: "x" | "y" | null;
+  }>({
+    active: false,
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    startTime: 0,
+    axis: null,
+  });
+  const suppressClickRef = useRef(false);
 
   const todayISO = toLocalISO(new Date());
   const nowMinutes = new Date().getHours() * 60 + new Date().getMinutes();
@@ -225,6 +244,65 @@ export function CalendarTab({ sessions, onSetStatus }: CalendarTabProps) {
     const d = new Date();
     d.setHours(12, 0, 0, 0);
     setAnchorDate(d);
+  };
+
+  const beginSwipe = (clientX: number, clientY: number) => {
+    swipeRef.current = {
+      active: true,
+      startX: clientX,
+      startY: clientY,
+      lastX: clientX,
+      startTime: Date.now(),
+      axis: null,
+    };
+  };
+
+  const moveSwipe = (clientX: number, clientY: number) => {
+    const s = swipeRef.current;
+    if (!s.active) return;
+
+    const dx = clientX - s.startX;
+    const dy = clientY - s.startY;
+    s.lastX = clientX;
+
+    if (s.axis === null) {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      s.axis = Math.abs(dx) > Math.abs(dy) * 1.15 ? "x" : "y";
+      if (s.axis === "x") {
+        setIsSwiping(true);
+      }
+    }
+
+    if (s.axis === "x") {
+      const clamped = Math.max(-88, Math.min(88, dx * 0.45));
+      setSwipeOffset(clamped);
+    }
+  };
+
+  const endSwipe = () => {
+    const s = swipeRef.current;
+    if (!s.active) return;
+
+    const dx = s.lastX - s.startX;
+    const elapsed = Date.now() - s.startTime;
+    const wasHorizontal = s.axis === "x";
+
+    swipeRef.current.active = false;
+    swipeRef.current.axis = null;
+    setIsSwiping(false);
+    setSwipeOffset(0);
+
+    if (wasHorizontal) {
+      const triggered =
+        Math.abs(dx) >= 48 || (Math.abs(dx) >= 28 && elapsed < 260);
+      if (triggered) {
+        suppressClickRef.current = true;
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 140);
+        stepDays(dx < 0 ? 1 : -1);
+      }
+    }
   };
 
   const headerRangeLabel = useMemo(() => {
@@ -340,8 +418,37 @@ export function CalendarTab({ sessions, onSetStatus }: CalendarTabProps) {
     </div>
   );
 
+  const swipeTransformStyle = {
+    transform: swipeOffset !== 0 ? `translateX(${swipeOffset}px)` : undefined,
+    transition: isSwiping ? "none" : "transform 180ms ease-out",
+  };
+
   const timeGrid = (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-white/[0.08] bg-zinc-900/60">
+    <div
+      onTouchStart={(e) => {
+        if (e.touches.length !== 1) return;
+        const t = e.touches[0];
+        beginSwipe(t.clientX, t.clientY);
+      }}
+      onTouchMove={(e) => {
+        if (e.touches.length !== 1) return;
+        const t = e.touches[0];
+        moveSwipe(t.clientX, t.clientY);
+      }}
+      onTouchEnd={endSwipe}
+      onTouchCancel={endSwipe}
+      onMouseDown={(e) => {
+        if (e.button !== 0) return;
+        beginSwipe(e.clientX, e.clientY);
+      }}
+      onMouseMove={(e) => {
+        if (!swipeRef.current.active) return;
+        moveSwipe(e.clientX, e.clientY);
+      }}
+      onMouseUp={endSwipe}
+      onMouseLeave={endSwipe}
+      className="flex min-h-0 flex-1 touch-pan-y select-none flex-col overflow-hidden rounded-2xl border border-white/[0.08] bg-zinc-900/60"
+    >
       {/* Sticky Day Columns Header */}
       <div className="flex shrink-0 border-b border-white/[0.08] bg-zinc-950/80">
         <div className="w-11 shrink-0 border-r border-white/[0.06]" />
@@ -349,6 +456,7 @@ export function CalendarTab({ sessions, onSetStatus }: CalendarTabProps) {
           className="grid flex-1"
           style={{
             gridTemplateColumns: `repeat(${visibleDays.length}, minmax(0, 1fr))`,
+            ...swipeTransformStyle,
           }}
         >
           {visibleDays.map((day) => {
@@ -405,6 +513,7 @@ export function CalendarTab({ sessions, onSetStatus }: CalendarTabProps) {
             className="relative grid flex-1"
             style={{
               gridTemplateColumns: `repeat(${visibleDays.length}, minmax(0, 1fr))`,
+              ...swipeTransformStyle,
             }}
           >
             {/* Horizontal hour guide lines */}
@@ -461,7 +570,10 @@ export function CalendarTab({ sessions, onSetStatus }: CalendarTabProps) {
                       <button
                         key={ev.session.id}
                         type="button"
-                        onClick={() => setSelectedSessionId(ev.session.id)}
+                        onClick={() => {
+                          if (suppressClickRef.current) return;
+                          setSelectedSessionId(ev.session.id);
+                        }}
                         style={{
                           top: `${topPx + 1}px`,
                           height: `${heightPx}px`,

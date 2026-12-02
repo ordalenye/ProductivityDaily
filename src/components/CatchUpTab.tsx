@@ -14,7 +14,7 @@ import type {
   SessionType,
   TimetableSession,
 } from "@/types/timetable";
-import { formatShortDate } from "@/data/mockTimetable";
+import { formatShortDate } from "@/lib/dateUtils";
 import { SESSION_TYPE_STYLES } from "./sessionStyles";
 
 interface CatchUpTabProps {

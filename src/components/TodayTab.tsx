@@ -1,18 +1,26 @@
 "use client";
 
+import { useState } from "react";
 import {
   Bell,
   BellRing,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   MapPin,
+  RotateCcw,
   Sparkles,
   User,
   X,
 } from "lucide-react";
 import type { AttendanceStatus, TimetableSession } from "@/types/timetable";
 import type { PWAState } from "@/hooks/usePWA";
-import { formatLongDate, getRelativeDateISO } from "@/data/mockTimetable";
+import {
+  formatLongDate,
+  formatShortDate,
+  getRelativeDateISO,
+} from "@/lib/dateUtils";
 import { SESSION_TYPE_STYLES } from "./sessionStyles";
 
 interface TodayTabProps {
@@ -22,34 +30,87 @@ interface TodayTabProps {
 }
 
 export function TodayTab({ sessions, onSetStatus, pwa }: TodayTabProps) {
+  const [dayOffset, setDayOffset] = useState(0);
+
   const todayISO = getRelativeDateISO(0);
+  const selectedISO = getRelativeDateISO(dayOffset);
+  const isToday = dayOffset === 0;
+
   const todaySessions = [...sessions]
     .filter((s) => s.date === todayISO)
     .sort((a, b) => a.startTime.localeCompare(b.startTime));
 
-  const loggedCount = todaySessions.filter(
+  const daySessions = [...sessions]
+    .filter((s) => s.date === selectedISO)
+    .sort((a, b) => a.startTime.localeCompare(b.startTime));
+
+  const loggedCount = daySessions.filter(
     (s) => s.status === "attended" || s.status === "missed" || s.status === "caught_up"
   ).length;
-  const attendedCount = todaySessions.filter(
+  const attendedCount = daySessions.filter(
     (s) => s.status === "attended"
   ).length;
 
+  const headingLabel =
+    dayOffset === 0
+      ? "Today's Timetable"
+      : dayOffset === -1
+        ? "Yesterday's Timetable"
+        : dayOffset === 1
+          ? "Tomorrow's Timetable"
+          : formatShortDate(selectedISO);
+
   return (
     <div className="space-y-5">
-      {/* Header */}
-      <header className="flex items-end justify-between gap-3">
-        <div>
-          <p className="text-xs font-medium uppercase tracking-wider text-zinc-400">
-            {formatLongDate(todayISO)}
-          </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-zinc-50">
-            Today&apos;s Timetable
-          </h1>
+      {/* Header & Day Switcher */}
+      <header className="space-y-3">
+        <div className="flex items-end justify-between gap-3">
+          <div>
+            <p className="text-xs font-medium uppercase tracking-wider text-zinc-400">
+              {formatLongDate(selectedISO)}
+            </p>
+            <h1 className="mt-1 text-2xl font-semibold tracking-tight text-zinc-50">
+              {headingLabel}
+            </h1>
+          </div>
+          <div className="rounded-full border border-white/10 bg-zinc-900/90 px-3 py-1.5 text-xs font-medium text-zinc-300">
+            <span className="text-emerald-400">{attendedCount}</span>
+            <span className="text-zinc-500"> / {daySessions.length}</span>{" "}
+            <span className="text-zinc-400">attended</span>
+          </div>
         </div>
-        <div className="rounded-full border border-white/10 bg-zinc-900/90 px-3 py-1.5 text-xs font-medium text-zinc-300">
-          <span className="text-emerald-400">{attendedCount}</span>
-          <span className="text-zinc-500"> / {todaySessions.length}</span>{" "}
-          <span className="text-zinc-400">attended</span>
+
+        {/* Previous / Return to Today / Next day controls */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setDayOffset((prev) => prev - 1)}
+              aria-label="Previous day"
+              className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-zinc-900 text-zinc-300 transition active:scale-95 hover:bg-zinc-800 hover:text-zinc-100"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setDayOffset((prev) => prev + 1)}
+              aria-label="Next day"
+              className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-zinc-900 text-zinc-300 transition active:scale-95 hover:bg-zinc-800 hover:text-zinc-100"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+
+          {!isToday && (
+            <button
+              type="button"
+              onClick={() => setDayOffset(0)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-indigo-500 px-3.5 text-xs font-semibold text-white shadow-sm shadow-indigo-500/25 transition active:scale-95 hover:bg-indigo-400"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Back to Today
+            </button>
+          )}
         </div>
       </header>
 
@@ -121,30 +182,34 @@ export function TodayTab({ sessions, onSetStatus, pwa }: TodayTabProps) {
             className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-emerald-400 transition-all duration-300"
             style={{
               width:
-                todaySessions.length > 0
-                  ? `${Math.round((loggedCount / todaySessions.length) * 100)}%`
+                daySessions.length > 0
+                  ? `${Math.round((loggedCount / daySessions.length) * 100)}%`
                   : "0%",
             }}
           />
         </div>
         <span className="text-[11px] font-medium text-zinc-400">
-          {loggedCount}/{todaySessions.length} logged
+          {loggedCount}/{daySessions.length} logged
         </span>
       </div>
 
       {/* Sessions List */}
-      <section className="space-y-3" aria-label="Today's sessions">
-        {todaySessions.length === 0 ? (
+      <section className="space-y-3" aria-label="Day's sessions">
+        {daySessions.length === 0 ? (
           <div className="rounded-2xl border border-white/10 bg-zinc-900/60 p-8 text-center">
             <p className="text-sm font-medium text-zinc-200">
-              No sessions scheduled today
+              {isToday
+                ? "No sessions scheduled today"
+                : "No sessions scheduled for this day"}
             </p>
             <p className="mt-1 text-xs text-zinc-400">
-              Enjoy the free day or clear items in your Catch-Up queue.
+              {isToday
+                ? "Enjoy the free day or clear items in your Catch-Up queue."
+                : "Use the arrows above to browse other days or jump back to today."}
             </p>
           </div>
         ) : (
-          todaySessions.map((session) => {
+          daySessions.map((session) => {
             const typeStyle = SESSION_TYPE_STYLES[session.type];
             const isAttended = session.status === "attended";
             const isMissed = session.status === "missed";
