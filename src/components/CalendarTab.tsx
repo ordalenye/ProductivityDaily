@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Check,
   CheckCircle2,
@@ -8,7 +8,6 @@ import {
   ChevronRight,
   Clock,
   MapPin,
-  RotateCw,
   User,
   X,
 } from "lucide-react";
@@ -159,24 +158,6 @@ export function CalendarTab({ sessions, onSetStatus }: CalendarTabProps) {
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(
     null
   );
-  const [forcePortraitWeek, setForcePortraitWeek] = useState(false);
-  const [isPortraitMobile, setIsPortraitMobile] = useState(false);
-
-  // Detect narrow portrait screens so Week view auto-rotates cleanly to fit phone screens
-  useEffect(() => {
-    const updateMedia = () => {
-      const portrait = window.innerHeight > window.innerWidth;
-      const narrow = window.innerWidth < 700;
-      setIsPortraitMobile(portrait && narrow);
-    };
-    updateMedia();
-    window.addEventListener("resize", updateMedia);
-    window.addEventListener("orientationchange", updateMedia);
-    return () => {
-      window.removeEventListener("resize", updateMedia);
-      window.removeEventListener("orientationchange", updateMedia);
-    };
-  }, []);
 
   const todayISO = toLocalISO(new Date());
   const nowMinutes = new Date().getHours() * 60 + new Date().getMinutes();
@@ -269,38 +250,16 @@ export function CalendarTab({ sessions, onSetStatus }: CalendarTabProps) {
     return `${firstStr} – ${lastStr}`;
   }, [visibleDays, viewMode]);
 
-  const isRotatedWeek =
-    viewMode === "week" && isPortraitMobile && !forcePortraitWeek;
-
-  const hourRowHeight = viewMode === "week" ? 44 : 56;
+  const hourRowHeight = viewMode === "week" ? 48 : 56;
   const totalGridHeight = hours.length * hourRowHeight;
 
-  const calendarControls = (compact = false) => (
-    <div className={compact ? "space-y-2" : "space-y-3"}>
+  const calendarControls = (
+    <div className="space-y-3">
       {/* Top row: Title + View switcher */}
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <h1
-            className={
-              compact
-                ? "text-base font-semibold tracking-tight text-zinc-50"
-                : "text-xl font-semibold tracking-tight text-zinc-50"
-            }
-          >
-            {headerRangeLabel}
-          </h1>
-          {viewMode === "week" && isPortraitMobile && (
-            <button
-              type="button"
-              onClick={() => setForcePortraitWeek((v) => !v)}
-              title="Toggle rotated landscape week view"
-              className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-300 hover:text-zinc-100"
-            >
-              <RotateCw className="h-3 w-3" />
-              {forcePortraitWeek ? "Rotate" : "Portrait"}
-            </button>
-          )}
-        </div>
+        <h1 className="text-xl font-semibold tracking-tight text-zinc-50">
+          {headerRangeLabel}
+        </h1>
 
         {/* Day / 3-Day / Week segmented control */}
         <div
@@ -547,9 +506,7 @@ export function CalendarTab({ sessions, onSetStatus }: CalendarTabProps) {
   // Event Detail & Quick Status Modal
   const detailModal = selectedSession && (
     <div
-      className={`${
-        isRotatedWeek ? "absolute" : "fixed"
-      } inset-0 z-50 flex items-end justify-center bg-black/70 p-3 backdrop-blur-sm sm:items-center`}
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-3 backdrop-blur-sm sm:items-center"
       onClick={() => setSelectedSessionId(null)}
     >
       <div
@@ -668,27 +625,9 @@ export function CalendarTab({ sessions, onSetStatus }: CalendarTabProps) {
     </div>
   );
 
-  // Landscape-rotated full-screen Week View for portrait phone screens
-  if (isRotatedWeek) {
-    return (
-      <div
-        className="fixed left-1/2 top-1/2 z-40 flex flex-col gap-2 bg-zinc-950 px-3 py-2.5 text-zinc-50"
-        style={{
-          width: "100dvh",
-          height: "100dvw",
-          transform: "translate(-50%, -50%) rotate(90deg)",
-        }}
-      >
-        {calendarControls(true)}
-        {timeGrid}
-        {detailModal}
-      </div>
-    );
-  }
-
   return (
     <div className="flex h-[calc(100dvh-7.5rem)] flex-col gap-3">
-      {calendarControls(false)}
+      {calendarControls}
       {timeGrid}
       {detailModal}
     </div>
