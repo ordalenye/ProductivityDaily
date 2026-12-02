@@ -36,7 +36,13 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   return outputArray;
 }
 
-export function usePWA(): PWAState {
+export interface UsePWAOptions {
+  userId?: string | null;
+  getIdToken?: () => Promise<string | null>;
+}
+
+export function usePWA(options: UsePWAOptions = {}): PWAState {
+  const { userId, getIdToken } = options;
   const [swStatus, setSwStatus] = useState<SWStatus>("registering");
   const [swScope, setSwScope] = useState<string | null>(null);
   const [swState, setSwState] = useState<string | null>(null);
@@ -202,11 +208,15 @@ export function usePWA(): PWAState {
           }
         }
 
-        if (serializedSub) {
+        if (serializedSub && getIdToken) {
           try {
+            const token = await getIdToken();
             const res = await fetch("/api/subscribe", {
               method: "POST",
-              headers: { "Content-Type": "application/json" },
+              headers: {
+                "Content-Type": "application/json",
+                ...(token ? { Authorization: `Bearer ${token}` } : {}),
+              },
               body: JSON.stringify({
                 subscription: serializedSub,
                 morningNotificationsEnabled: true,
@@ -217,16 +227,26 @@ export function usePWA(): PWAState {
             }
           } catch {
             // Fallback to direct Firestore save
-            try {
-              const saved = await savePushSubscriptionToCloud(serializedSub, true);
-              if (saved) setPushSubscriptionSaved(true);
-            } catch {
-              // Ignore
+            if (userId) {
+              try {
+                const saved = await savePushSubscriptionToCloud(
+                  userId,
+                  serializedSub,
+                  true
+                );
+                if (saved) setPushSubscriptionSaved(true);
+              } catch {
+                // Ignore
+              }
             }
           }
-        } else {
+        } else if (userId) {
           try {
-            const saved = await savePushSubscriptionToCloud(null, true);
+            const saved = await savePushSubscriptionToCloud(
+              userId,
+              serializedSub,
+              true
+            );
             if (saved) setPushSubscriptionSaved(true);
           } catch {
             // Ignore
@@ -245,7 +265,7 @@ export function usePWA(): PWAState {
     } catch {
       setFeedbackMessage("Could not request notification permission.");
     }
-  }, [isIOS, isStandalone, sendTestNotification]);
+  }, [isIOS, isStandalone, sendTestNotification, userId, getIdToken]);
 
   const sendServerTestNotification = useCallback(async (): Promise<{
     ok: boolean;
@@ -253,9 +273,13 @@ export function usePWA(): PWAState {
   }> => {
     try {
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const token = getIdToken ? await getIdToken() : null;
       const res = await fetch("/api/test-notification", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({ timeZone }),
       });
       const data = (await res.json()) as {
@@ -281,7 +305,7 @@ export function usePWA(): PWAState {
         message: "Network error while calling /api/test-notification.",
       };
     }
-  }, []);
+  }, [getIdToken]);
 
   return {
     swStatus,

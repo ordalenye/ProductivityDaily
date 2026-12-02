@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
-import { savePushSubscriptionToCloud } from "@/lib/firestoreStore";
+import {
+  getAdminFirestore,
+  verifyRequestUserId,
+} from "@/lib/firebaseAdmin";
 import type { StoredPushSubscription } from "@/types/timetable";
 
 export const runtime = "nodejs";
@@ -11,6 +14,14 @@ interface SubscribeRequestBody {
 }
 
 export async function POST(request: Request) {
+  const userId = await verifyRequestUserId(request);
+  if (!userId) {
+    return NextResponse.json(
+      { error: "Unauthorized. Please sign in with Google first." },
+      { status: 401 }
+    );
+  }
+
   let body: SubscribeRequestBody;
   try {
     body = (await request.json()) as SubscribeRequestBody;
@@ -32,6 +43,14 @@ export async function POST(request: Request) {
     );
   }
 
+  const db = getAdminFirestore();
+  if (!db) {
+    return NextResponse.json(
+      { error: "Firebase Admin is not configured on the server." },
+      { status: 500 }
+    );
+  }
+
   const normalized: StoredPushSubscription = {
     endpoint: sub.endpoint,
     expirationTime: sub.expirationTime ?? null,
@@ -42,17 +61,14 @@ export async function POST(request: Request) {
   };
 
   try {
-    const saved = await savePushSubscriptionToCloud(
-      normalized,
-      body.morningNotificationsEnabled ?? true
+    await db.collection("users").doc(userId).set(
+      {
+        pushSubscription: normalized,
+        morningNotificationsEnabled: body.morningNotificationsEnabled ?? true,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
     );
-
-    if (!saved) {
-      return NextResponse.json(
-        { error: "Firebase Firestore is not configured on the server." },
-        { status: 500 }
-      );
-    }
 
     return NextResponse.json({ ok: true, saved: true }, { status: 200 });
   } catch (err) {

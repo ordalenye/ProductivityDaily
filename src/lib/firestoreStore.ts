@@ -15,8 +15,6 @@ import type {
   UserSettingsDoc,
 } from "@/types/timetable";
 
-const DEFAULT_USER_ID = "default";
-
 /**
  * Encodes an arbitrary session ID (which may contain slashes or colons from ICS UIDs)
  * into a safe, collision-free Firestore document ID.
@@ -35,16 +33,16 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
   return cleaned as Partial<T>;
 }
 
-function getUserDocRef() {
+function getUserDocRef(userId: string) {
   const db = getFirestoreDb();
-  if (!db) return null;
-  return doc(db, "users", DEFAULT_USER_ID);
+  if (!db || !userId) return null;
+  return doc(db, "users", userId);
 }
 
-function getSessionsCollectionRef() {
+function getSessionsCollectionRef(userId: string) {
   const db = getFirestoreDb();
-  if (!db) return null;
-  return collection(db, "users", DEFAULT_USER_ID, "sessions");
+  if (!db || !userId) return null;
+  return collection(db, "users", userId, "sessions");
 }
 
 export interface LoadedCloudState {
@@ -54,16 +52,16 @@ export interface LoadedCloudState {
 }
 
 /**
- * Loads the user's saved settings (.ics URL, push subscription) and all stored sessions
- * from Firestore.
+ * Loads the authenticated user's saved settings (.ics URL, push subscription) and all stored sessions
+ * from `users/{userId}` in Firestore.
  */
-export async function loadCloudState(): Promise<LoadedCloudState> {
-  if (!isFirebaseConfigured()) {
+export async function loadCloudState(userId: string): Promise<LoadedCloudState> {
+  if (!isFirebaseConfigured() || !userId) {
     return { connected: false, settings: null, sessions: [] };
   }
 
-  const userRef = getUserDocRef();
-  const sessionsRef = getSessionsCollectionRef();
+  const userRef = getUserDocRef(userId);
+  const sessionsRef = getSessionsCollectionRef(userId);
   if (!userRef || !sessionsRef) {
     return { connected: false, settings: null, sessions: [] };
   }
@@ -114,12 +112,17 @@ export async function loadCloudState(): Promise<LoadedCloudState> {
 }
 
 /**
- * Saves partial user settings (.ics URL, lastSyncedAt, morningNotificationsEnabled, pushSubscription).
+ * Saves partial user settings (.ics URL, lastSyncedAt, morningNotificationsEnabled, pushSubscription)
+ * for a specific user account.
  */
 export async function saveUserSettingsToCloud(
-  partial: Partial<UserSettingsDoc>
+  userId: string,
+  partial: Partial<UserSettingsDoc> & {
+    email?: string | null;
+    displayName?: string | null;
+  }
 ): Promise<boolean> {
-  const userRef = getUserDocRef();
+  const userRef = getUserDocRef(userId);
   if (!userRef) return false;
 
   await setDoc(
@@ -134,33 +137,34 @@ export async function saveUserSettingsToCloud(
 }
 
 /**
- * Saves the serialized Web Push subscription object to Firestore.
+ * Saves the serialized Web Push subscription object for a specific user account.
  */
 export async function savePushSubscriptionToCloud(
+  userId: string,
   subscription: StoredPushSubscription | null,
   morningNotificationsEnabled: boolean
 ): Promise<boolean> {
-  return saveUserSettingsToCloud({
+  return saveUserSettingsToCloud(userId, {
     pushSubscription: subscription,
     morningNotificationsEnabled,
   });
 }
 
 /**
- * Updates a single session's attendance status (and optionally full session fields if it doesn't exist yet)
- * immediately in Firestore.
+ * Updates a single session's attendance status immediately in Firestore under `users/{userId}/sessions`.
  */
 export async function upsertSessionStatusInCloud(
+  userId: string,
   session: TimetableSession,
   status: AttendanceStatus
 ): Promise<boolean> {
   const db = getFirestoreDb();
-  if (!db) return false;
+  if (!db || !userId) return false;
 
   const ref = doc(
     db,
     "users",
-    DEFAULT_USER_ID,
+    userId,
     "sessions",
     toFirestoreDocId(session.id)
   );
@@ -178,19 +182,20 @@ export async function upsertSessionStatusInCloud(
 }
 
 /**
- * Updates a single session's notes immediately in Firestore.
+ * Updates a single session's notes immediately in Firestore under `users/{userId}/sessions`.
  */
 export async function upsertSessionNotesInCloud(
+  userId: string,
   session: TimetableSession,
   notes: string
 ): Promise<boolean> {
   const db = getFirestoreDb();
-  if (!db) return false;
+  if (!db || !userId) return false;
 
   const ref = doc(
     db,
     "users",
-    DEFAULT_USER_ID,
+    userId,
     "sessions",
     toFirestoreDocId(session.id)
   );
@@ -208,15 +213,15 @@ export async function upsertSessionNotesInCloud(
 }
 
 /**
- * Batch-writes a full list of sessions to Firestore (chunked to stay safely under Firestore's 500-op batch limit).
- * Optionally removes stale mock documents when replacing mock data with a real ICS sync.
+ * Batch-writes a full list of sessions to Firestore under `users/{userId}/sessions`.
  */
 export async function saveSessionsBatchToCloud(
+  userId: string,
   sessions: TimetableSession[],
   options: { removeIds?: string[] } = {}
 ): Promise<boolean> {
   const db = getFirestoreDb();
-  if (!db) return false;
+  if (!db || !userId) return false;
 
   const operations: Array<
     | { kind: "set"; session: TimetableSession }
@@ -241,7 +246,7 @@ export async function saveSessionsBatchToCloud(
       const ref = doc(
         db,
         "users",
-        DEFAULT_USER_ID,
+        userId,
         "sessions",
         toFirestoreDocId(op.kind === "set" ? op.session.id : op.id)
       );

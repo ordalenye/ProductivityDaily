@@ -1,17 +1,18 @@
 import { NextResponse } from "next/server";
-import {
-  loadCloudState,
-  saveSessionsBatchToCloud,
-  saveUserSettingsToCloud,
-} from "@/lib/firestoreStore";
+import { getAdminFirestore } from "@/lib/firebaseAdmin";
+import { toFirestoreDocId } from "@/lib/firestoreStore";
 import { parseIcsFeed } from "@/lib/icsParser";
-import { mergeSyncedSessions } from "@/lib/mergeSessions";
+import {
+  mergeSyncedSessions,
+  normalizeAttendanceStatus,
+} from "@/lib/mergeSessions";
 import {
   formatDailyBriefing,
   getTodayISO,
   isWebPushConfigured,
   sendWebPushNotification,
 } from "@/lib/webPush";
+import type { TimetableSession, UserSettingsDoc } from "@/types/timetable";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -21,16 +22,20 @@ function isAuthorizedCronRequest(request: Request): boolean {
   if (!expected) return false;
 
   const authHeader = request.headers.get("authorization");
-  if (authHeader === `Bearer ${expected}`) {
-    return true;
-  }
+  if (authHeader === `Bearer ${expected}`) return true;
 
   const cronHeader = request.headers.get("x-cron-secret");
-  if (cronHeader === expected) {
-    return true;
-  }
+  if (cronHeader === expected) return true;
 
   return false;
+}
+
+function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (value !== undefined) cleaned[key] = value;
+  }
+  return cleaned as Partial<T>;
 }
 
 async function handleDailyBriefing(request: Request) {
@@ -52,94 +57,153 @@ async function handleDailyBriefing(request: Request) {
     );
   }
 
+  const db = getAdminFirestore();
+  if (!db) {
+    return NextResponse.json(
+      { error: "Firebase Admin is not configured on the server." },
+      { status: 500 }
+    );
+  }
+
   try {
-    const cloud = await loadCloudState();
-    if (!cloud.connected) {
-      return NextResponse.json(
-        { error: "Firestore is not configured." },
-        { status: 500 }
-      );
-    }
+    const usersSnap = await db.collection("users").get();
+    const todayIso = getTodayISO();
+    const results: Array<{
+      userId: string;
+      sent: boolean;
+      resyncedCount: number;
+      error?: string;
+    }> = [];
 
-    let sessions = cloud.sessions;
-    let resyncedCount = 0;
+    for (const userDoc of usersSnap.docs) {
+      const userId = userDoc.id;
+      const settings = userDoc.data() as Partial<UserSettingsDoc>;
+      const subscription = settings.pushSubscription ?? null;
 
-    // 1. Automatically re-sync the saved Outlook .ics feed if configured
-    const icsUrl = cloud.settings?.icsUrl?.trim();
-    if (icsUrl) {
+      if (!subscription) {
+        continue;
+      }
+
       try {
-        const normalizedUrl = icsUrl.replace(/^webcal:\/\//i, "https://");
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 15000);
-        const res = await fetch(normalizedUrl, {
-          method: "GET",
-          headers: {
-            Accept: "text/calendar, text/plain;q=0.9, */*;q=0.8",
-            "User-Agent": "ProductivityDaily-DailyBriefing/1.0",
-          },
-          cache: "no-store",
-          signal: controller.signal,
+        const sessionsSnap = await userDoc.ref.collection("sessions").get();
+        let sessions: TimetableSession[] = [];
+        sessionsSnap.forEach((docSnap) => {
+          const data = docSnap.data() as Partial<TimetableSession>;
+          if (!data.id || !data.title || !data.date) return;
+          sessions.push({
+            id: data.id,
+            uid: data.uid,
+            moduleCode: data.moduleCode ?? "GEN",
+            moduleName: data.moduleName ?? "General",
+            title: data.title,
+            type: data.type ?? "Other",
+            date: data.date,
+            startTime: data.startTime ?? "09:00",
+            endTime: data.endTime ?? "10:00",
+            startIso: data.startIso,
+            endIso: data.endIso,
+            location: data.location ?? "Location TBA",
+            lecturer: data.lecturer ?? "",
+            description: data.description,
+            isRecurring: data.isRecurring,
+            source: data.source,
+            status: normalizeAttendanceStatus(data.status),
+            notes: data.notes ?? "",
+            resourceHint: data.resourceHint,
+          });
         });
-        clearTimeout(timeoutId);
 
-        if (res.ok) {
-          const icsText = await res.text();
-          if (icsText.includes("BEGIN:VCALENDAR")) {
-            const parsed = parseIcsFeed(icsText);
-            const { merged } = mergeSyncedSessions(sessions, parsed.events);
-            sessions = merged;
-            resyncedCount = parsed.events.length;
+        let resyncedCount = 0;
 
-            const nowLabel = `Auto-synced at ${new Date().toLocaleTimeString(
-              "en-GB",
-              { hour: "2-digit", minute: "2-digit", timeZone: "UTC" }
-            )} UTC`;
+        // Re-sync this user's saved Outlook .ics feed if configured
+        const icsUrl = settings.icsUrl?.trim();
+        if (icsUrl) {
+          try {
+            const normalizedUrl = icsUrl.replace(/^webcal:\/\//i, "https://");
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 15000);
+            const res = await fetch(normalizedUrl, {
+              method: "GET",
+              headers: {
+                Accept: "text/calendar, text/plain;q=0.9, */*;q=0.8",
+                "User-Agent": "ProductivityDaily-DailyBriefing/1.0",
+              },
+              cache: "no-store",
+              signal: controller.signal,
+            });
+            clearTimeout(timeoutId);
 
-            await Promise.all([
-              saveSessionsBatchToCloud(merged),
-              saveUserSettingsToCloud({ lastSyncedAt: nowLabel }),
-            ]);
+            if (res.ok) {
+              const icsText = await res.text();
+              if (icsText.includes("BEGIN:VCALENDAR")) {
+                const parsed = parseIcsFeed(icsText);
+                const { merged } = mergeSyncedSessions(sessions, parsed.events);
+                sessions = merged;
+                resyncedCount = parsed.events.length;
+
+                const nowIso = new Date().toISOString();
+                const CHUNK_SIZE = 450;
+                for (let i = 0; i < merged.length; i += CHUNK_SIZE) {
+                  const chunk = merged.slice(i, i + CHUNK_SIZE);
+                  const batch = db.batch();
+                  for (const item of chunk) {
+                    const ref = userDoc.ref
+                      .collection("sessions")
+                      .doc(toFirestoreDocId(item.id));
+                    batch.set(
+                      ref,
+                      stripUndefined({
+                        ...item,
+                        notes: item.notes ?? "",
+                        updatedAt: nowIso,
+                      }),
+                      { merge: true }
+                    );
+                  }
+                  await batch.commit();
+                }
+
+                const nowLabel = `Auto-synced at ${new Date().toLocaleTimeString(
+                  "en-GB",
+                  { hour: "2-digit", minute: "2-digit", timeZone: "UTC" }
+                )} UTC`;
+                await userDoc.ref.set(
+                  { lastSyncedAt: nowLabel, updatedAt: nowIso },
+                  { merge: true }
+                );
+              }
+            }
+          } catch {
+            // Continue with existing sessions if ICS fetch temporarily fails
           }
         }
-      } catch {
-        // Proceed with existing stored sessions if ICS fetch temporarily fails
+
+        const briefing = formatDailyBriefing(sessions, todayIso);
+        await sendWebPushNotification(subscription, {
+          title: briefing.title,
+          body: briefing.body,
+          url: "/?tab=today",
+          tag: `daily-briefing-${todayIso}`,
+        });
+
+        results.push({ userId, sent: true, resyncedCount });
+      } catch (err) {
+        results.push({
+          userId,
+          sent: false,
+          resyncedCount: 0,
+          error: err instanceof Error ? err.message : "Push failed",
+        });
       }
     }
-
-    // 2. Build today's grouped morning briefing
-    const todayIso = getTodayISO();
-    const briefing = formatDailyBriefing(sessions, todayIso);
-
-    // 3. Send Web Push notification to saved subscription
-    const subscription = cloud.settings?.pushSubscription ?? null;
-    if (!subscription) {
-      return NextResponse.json(
-        {
-          ok: true,
-          sent: false,
-          reason: "No Web Push subscription saved in Firestore yet.",
-          resyncedCount,
-          todayIso,
-          briefing,
-        },
-        { status: 200 }
-      );
-    }
-
-    await sendWebPushNotification(subscription, {
-      title: briefing.title,
-      body: briefing.body,
-      url: "/?tab=today",
-      tag: `daily-briefing-${todayIso}`,
-    });
 
     return NextResponse.json(
       {
         ok: true,
-        sent: true,
-        resyncedCount,
         todayIso,
-        briefing,
+        processedUsers: results.length,
+        sentCount: results.filter((r) => r.sent).length,
+        results,
       },
       { status: 200 }
     );

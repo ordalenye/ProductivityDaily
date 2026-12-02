@@ -1,7 +1,7 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  serverExternalPackages: ["node-ical", "web-push"],
+  serverExternalPackages: ["node-ical", "web-push", "firebase-admin"],
   async headers() {
     return [
       {

@@ -7,6 +7,7 @@ import {
   CalendarSync,
   Check,
   Link2,
+  LogOut,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -23,7 +24,15 @@ export interface SyncActionResult {
   error?: string;
 }
 
+interface AccountInfo {
+  displayName: string | null;
+  email: string | null;
+  photoURL: string | null;
+}
+
 interface SettingsTabProps {
+  account: AccountInfo;
+  onSignOut: () => Promise<void>;
   icsUrl: string;
   lastSyncedAt: string | null;
   cloudStatus: "connecting" | "connected" | "local" | "error";
@@ -35,6 +44,8 @@ interface SettingsTabProps {
 }
 
 export function SettingsTab({
+  account,
+  onSignOut,
   icsUrl,
   lastSyncedAt,
   cloudStatus,
@@ -139,12 +150,52 @@ export function SettingsTab({
       {/* Header */}
       <header>
         <p className="text-xs font-medium uppercase tracking-wider text-zinc-400">
-          Calendar &amp; Device
+          Account &amp; Calendar
         </p>
         <h1 className="mt-1 text-2xl font-semibold tracking-tight text-zinc-50">
           Settings
         </h1>
       </header>
+
+      {/* Signed-in Google Account */}
+      <section className="rounded-2xl border border-white/[0.08] bg-zinc-900/80 p-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
+            {account.photoURL ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={account.photoURL}
+                alt={account.displayName || "Profile"}
+                referrerPolicy="no-referrer"
+                className="h-10 w-10 shrink-0 rounded-full border border-white/15 object-cover"
+              />
+            ) : (
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-indigo-500/20 text-sm font-semibold text-indigo-200 ring-1 ring-indigo-400/30">
+                {(account.displayName || account.email || "U")
+                  .charAt(0)
+                  .toUpperCase()}
+              </div>
+            )}
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold text-zinc-100">
+                {account.displayName || "Signed-in Student"}
+              </p>
+              <p className="truncate text-xs text-zinc-400">
+                {account.email || "Google Account"}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-white/10 bg-zinc-950/80 px-3 py-2 text-xs font-medium text-zinc-300 transition active:scale-[0.98] hover:border-rose-500/30 hover:text-rose-200"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            Sign out
+          </button>
+        </div>
+      </section>
 
       {/* Outlook .ics Calendar Sync */}
       <section className="rounded-2xl border border-white/[0.08] bg-zinc-900/80 p-5">

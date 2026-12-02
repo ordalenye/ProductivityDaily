@@ -28,17 +28,21 @@ import {
   upsertSessionNotesInCloud,
   upsertSessionStatusInCloud,
 } from "@/lib/firestoreStore";
+import { useAuth } from "@/hooks/useAuth";
 import { usePWA } from "@/hooks/usePWA";
+import { AuthGate } from "./AuthGate";
 import { TodayTab } from "./TodayTab";
 import { CatchUpTab } from "./CatchUpTab";
 import { StatsTab } from "./StatsTab";
 import { SettingsTab, type SyncActionResult } from "./SettingsTab";
 
-const STORAGE_KEYS = {
-  sessions: "proddaily_sessions_v1",
-  icsUrl: "proddaily_ics_url_v1",
-  lastSynced: "proddaily_last_synced_v1",
-};
+function storageKeysForUser(userId: string) {
+  return {
+    sessions: `proddaily_sessions_v2_${userId}`,
+    icsUrl: `proddaily_ics_url_v2_${userId}`,
+    lastSynced: `proddaily_last_synced_v2_${userId}`,
+  };
+}
 
 const VALID_TABS: TabKey[] = ["today", "catch-up", "stats", "settings"];
 
@@ -50,13 +54,16 @@ interface ToastState {
 }
 
 export function ProductivityApp() {
+  const auth = useAuth();
+  const userId = auth.user?.uid ?? null;
+
   const [activeTab, setActiveTab] = useState<TabKey>("today");
   const [sessions, setSessions] = useState<TimetableSession[]>(() =>
     createMockTimetable()
   );
   const [icsUrl, setIcsUrl] = useState<string>("");
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
-  const [hydrated, setHydrated] = useState(false);
+  const [hydratedUserId, setHydratedUserId] = useState<string | null>(null);
   const [cloudStatus, setCloudStatus] = useState<
     "connecting" | "connected" | "local" | "error"
   >("connecting");
@@ -83,11 +90,19 @@ export function ProductivityApp() {
     []
   );
 
-  const pwa = usePWA();
+  const pwa = usePWA({ userId, getIdToken: auth.getIdToken });
 
-  // 1. Hydrate from localStorage for instant first paint, then hydrate from Firestore
+  // Hydrate per-user local cache & private Firestore account whenever userId changes
   useEffect(() => {
+    if (!userId) {
+      setHydratedUserId(null);
+      return;
+    }
+
     let cancelled = false;
+    const keys = storageKeysForUser(userId);
+    setCloudStatus("connecting");
+    setCloudError(null);
 
     try {
       const params = new URLSearchParams(window.location.search);
@@ -96,7 +111,7 @@ export function ProductivityApp() {
         setActiveTab(tabParam);
       }
 
-      const storedSessions = window.localStorage.getItem(STORAGE_KEYS.sessions);
+      const storedSessions = window.localStorage.getItem(keys.sessions);
       if (storedSessions) {
         const parsed = JSON.parse(storedSessions) as TimetableSession[];
         if (Array.isArray(parsed) && parsed.length > 0) {
@@ -107,21 +122,26 @@ export function ProductivityApp() {
           setSessions(normalized);
           sessionsRef.current = normalized;
         }
+      } else {
+        const fresh = createMockTimetable();
+        setSessions(fresh);
+        sessionsRef.current = fresh;
       }
 
-      const storedUrl = window.localStorage.getItem(STORAGE_KEYS.icsUrl);
-      if (storedUrl) setIcsUrl(storedUrl);
-
-      const storedSync = window.localStorage.getItem(STORAGE_KEYS.lastSynced);
-      if (storedSync) setLastSyncedAt(storedSync);
+      setIcsUrl(window.localStorage.getItem(keys.icsUrl) ?? "");
+      setLastSyncedAt(window.localStorage.getItem(keys.lastSynced) ?? null);
     } catch {
-      // Ignore localStorage read errors
+      const fresh = createMockTimetable();
+      setSessions(fresh);
+      sessionsRef.current = fresh;
+      setIcsUrl("");
+      setLastSyncedAt(null);
     } finally {
-      setHydrated(true);
+      setHydratedUserId(userId);
     }
 
-    // Load persistent cloud state from Firestore
-    loadCloudState()
+    // Load this user's private cloud state from users/{userId}
+    loadCloudState(userId)
       .then((cloud) => {
         if (cancelled) return;
         if (!cloud.connected) {
@@ -132,10 +152,16 @@ export function ProductivityApp() {
         setCloudStatus("connected");
         setCloudError(null);
 
-        if (cloud.settings?.icsUrl) {
+        // Ensure profile metadata is stored on the user document
+        saveUserSettingsToCloud(userId, {
+          email: auth.user?.email ?? null,
+          displayName: auth.user?.displayName ?? null,
+        }).catch(() => {});
+
+        if (cloud.settings?.icsUrl !== undefined) {
           setIcsUrl(cloud.settings.icsUrl);
         }
-        if (cloud.settings?.lastSyncedAt) {
+        if (cloud.settings?.lastSyncedAt !== undefined) {
           setLastSyncedAt(cloud.settings.lastSyncedAt);
         }
         if (cloud.sessions.length > 0) {
@@ -153,20 +179,30 @@ export function ProductivityApp() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [userId, auth.user?.email, auth.user?.displayName]);
 
-  // Persist local cache
+  // Persist per-user local cache
   useEffect(() => {
-    if (!hydrated) return;
+    if (!userId || hydratedUserId !== userId) return;
+    const keys = storageKeysForUser(userId);
     try {
-      window.localStorage.setItem(
-        STORAGE_KEYS.sessions,
-        JSON.stringify(sessions)
-      );
+      window.localStorage.setItem(keys.sessions, JSON.stringify(sessions));
     } catch {
       // Ignore storage quota issues
     }
-  }, [sessions, hydrated]);
+  }, [sessions, userId, hydratedUserId]);
+
+  // Show Google Sign-In Gate until authenticated
+  if (auth.loading || !auth.user || !userId) {
+    return (
+      <AuthGate
+        loading={auth.loading}
+        signingIn={auth.signingIn}
+        error={auth.authError}
+        onSignIn={auth.signInWithGoogle}
+      />
+    );
+  }
 
   const handleSetStatus = (id: string, status: AttendanceStatus) => {
     const target = sessionsRef.current.find((s) => s.id === id);
@@ -178,12 +214,16 @@ export function ProductivityApp() {
     );
 
     if (target) {
-      upsertSessionStatusInCloud(target, status)
+      upsertSessionStatusInCloud(userId, target, status)
         .then((saved) => {
-          if (saved) setCloudStatus("connected");
+          if (saved) {
+            setCloudStatus("connected");
+            setCloudError(null);
+          }
         })
-        .catch(() => {
+        .catch((err: unknown) => {
           setCloudStatus("error");
+          setCloudError(err instanceof Error ? err.message : String(err));
         });
     }
   };
@@ -198,34 +238,44 @@ export function ProductivityApp() {
     );
 
     if (target) {
-      upsertSessionNotesInCloud(target, notes)
+      upsertSessionNotesInCloud(userId, target, notes)
         .then((saved) => {
-          if (saved) setCloudStatus("connected");
+          if (saved) {
+            setCloudStatus("connected");
+            setCloudError(null);
+          }
         })
-        .catch(() => {
+        .catch((err: unknown) => {
           setCloudStatus("error");
+          setCloudError(err instanceof Error ? err.message : String(err));
         });
     }
   };
 
   const handleSaveIcsUrl = (url: string) => {
+    const keys = storageKeysForUser(userId);
     setIcsUrl(url);
     try {
-      window.localStorage.setItem(STORAGE_KEYS.icsUrl, url);
+      window.localStorage.setItem(keys.icsUrl, url);
     } catch {
       // Ignore
     }
 
-    saveUserSettingsToCloud({ icsUrl: url })
+    saveUserSettingsToCloud(userId, { icsUrl: url })
       .then((saved) => {
-        if (saved) setCloudStatus("connected");
+        if (saved) {
+          setCloudStatus("connected");
+          setCloudError(null);
+        }
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         setCloudStatus("error");
+        setCloudError(err instanceof Error ? err.message : String(err));
       });
   };
 
   const handleSyncNow = async (url: string): Promise<SyncActionResult> => {
+    const keys = storageKeysForUser(userId);
     try {
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
       const response = await fetch("/api/sync-calendar", {
@@ -274,20 +324,22 @@ export function ProductivityApp() {
       const label = `Today at ${formatted}`;
       setLastSyncedAt(label);
       try {
-        window.localStorage.setItem(STORAGE_KEYS.lastSynced, label);
+        window.localStorage.setItem(keys.lastSynced, label);
       } catch {
         // Ignore
       }
 
-      // Persist synced events & settings to Firestore
+      // Persist synced events & settings to this user's private Firestore path
       try {
         await Promise.all([
-          saveUserSettingsToCloud({ icsUrl: url, lastSyncedAt: label }),
-          saveSessionsBatchToCloud(merged, { removeIds: staleMockIds }),
+          saveUserSettingsToCloud(userId, { icsUrl: url, lastSyncedAt: label }),
+          saveSessionsBatchToCloud(userId, merged, { removeIds: staleMockIds }),
         ]);
         setCloudStatus("connected");
-      } catch {
+        setCloudError(null);
+      } catch (err: unknown) {
         setCloudStatus("error");
+        setCloudError(err instanceof Error ? err.message : String(err));
       }
 
       const subtitleParts: string[] = [];
@@ -300,7 +352,9 @@ export function ProductivityApp() {
       showToast(
         "success",
         `Synced ${syncedCount} event${syncedCount === 1 ? "" : "s"}`,
-        subtitleParts.length > 0 ? subtitleParts.join(" · ") : "Saved to Firestore"
+        subtitleParts.length > 0
+          ? subtitleParts.join(" · ")
+          : "Saved to Firestore"
       );
 
       return {
@@ -318,24 +372,29 @@ export function ProductivityApp() {
   };
 
   const handleResetMockData = () => {
+    const keys = storageKeysForUser(userId);
     const prevIds = sessionsRef.current.map((s) => s.id);
     const fresh = createMockTimetable();
     setSessions(fresh);
     sessionsRef.current = fresh;
     try {
-      window.localStorage.setItem(STORAGE_KEYS.sessions, JSON.stringify(fresh));
+      window.localStorage.setItem(keys.sessions, JSON.stringify(fresh));
     } catch {
       // Ignore
     }
 
     const freshIds = new Set(fresh.map((s) => s.id));
     const removeIds = prevIds.filter((id) => !freshIds.has(id));
-    saveSessionsBatchToCloud(fresh, { removeIds })
+    saveSessionsBatchToCloud(userId, fresh, { removeIds })
       .then((saved) => {
-        if (saved) setCloudStatus("connected");
+        if (saved) {
+          setCloudStatus("connected");
+          setCloudError(null);
+        }
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         setCloudStatus("error");
+        setCloudError(err instanceof Error ? err.message : String(err));
       });
 
     showToast("success", "Mock Timetable Restored", "Sample sessions loaded.");
@@ -428,6 +487,12 @@ export function ProductivityApp() {
         {activeTab === "stats" && <StatsTab sessions={sessions} />}
         {activeTab === "settings" && (
           <SettingsTab
+            account={{
+              displayName: auth.user.displayName,
+              email: auth.user.email,
+              photoURL: auth.user.photoURL,
+            }}
+            onSignOut={auth.signOut}
             icsUrl={icsUrl}
             lastSyncedAt={lastSyncedAt}
             cloudStatus={cloudStatus}
