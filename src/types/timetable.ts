@@ -7,6 +7,8 @@ export type AttendanceStatus =
   | "caught_up"
   | "binned";
 
+export type AppModuleKey = "hub" | "university" | "home";
+
 export type TabKey =
   | "today"
   | "calendar"
@@ -16,6 +18,29 @@ export type TabKey =
   | "settings";
 
 export type CountdownUnit = "days-hours" | "hours" | "minutes" | "seconds";
+
+export type ReminderPriority = "low" | "normal" | "high";
+
+export interface HomeReminder {
+  id: string;
+  title: string;
+  notes?: string;
+  /** Optional YYYY-MM-DD due date in local time */
+  dueDate?: string;
+  /** Optional 24h HH:MM format */
+  dueTime?: string;
+  /** Optional category label (e.g. Chores, Errands, Bills, Personal) */
+  category?: string;
+  priority: ReminderPriority;
+  /** Optional days between recurring reminders (0 or undefined = one-time) */
+  repeatIntervalDays?: number;
+  /** Whether daily push notifications should include this reminder when due/overdue */
+  notificationsEnabled: boolean;
+  completed: boolean;
+  completedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface Assessment {
   id: string;

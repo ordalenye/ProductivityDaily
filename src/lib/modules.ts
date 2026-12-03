@@ -1,0 +1,40 @@
+import type { AppModuleKey } from "@/types/timetable";
+
+export type ActiveWorkspaceModule = Exclude<AppModuleKey, "hub">;
+
+export interface AppModuleDefinition {
+  key: ActiveWorkspaceModule;
+  name: string;
+  tagline: string;
+  description: string;
+  accent: "indigo" | "emerald";
+}
+
+/**
+ * Central registry of workspace modules displayed on the Main Screen (Hub).
+ * Add new entries here to expand ProductivityDaily with additional modules.
+ */
+export const APP_MODULES: AppModuleDefinition[] = [
+  {
+    key: "university",
+    name: "University",
+    tagline: "Timetable · Assessments · Catch-Up",
+    description:
+      "Track lectures, calendar sync, live test countdowns, catch-up queue, and attendance stats.",
+    accent: "indigo",
+  },
+  {
+    key: "home",
+    name: "Home",
+    tagline: "Reminders · Daily Tasks",
+    description:
+      "Stay on top of personal reminders, chores, bills, and repeating home tasks with daily alerts.",
+    accent: "emerald",
+  },
+];
+
+export function isWorkspaceModuleKey(
+  value: string | null | undefined
+): value is ActiveWorkspaceModule {
+  return APP_MODULES.some((mod) => mod.key === value);
+}

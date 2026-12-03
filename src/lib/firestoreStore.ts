@@ -12,6 +12,8 @@ import { normalizeAttendanceStatus } from "@/lib/mergeSessions";
 import type {
   Assessment,
   AttendanceStatus,
+  HomeReminder,
+  ReminderPriority,
   StoredPushSubscription,
   TimetableSession,
   UserSettingsDoc,
@@ -53,34 +55,61 @@ function getAssessmentsCollectionRef(userId: string) {
   return collection(db, "users", userId, "assessments");
 }
 
+function getHomeRemindersCollectionRef(userId: string) {
+  const db = getFirestoreDb();
+  if (!db || !userId) return null;
+  return collection(db, "users", userId, "homeReminders");
+}
+
+function normalizeReminderPriority(value: unknown): ReminderPriority {
+  if (value === "high" || value === "low" || value === "normal") return value;
+  return "normal";
+}
+
 export interface LoadedCloudState {
   connected: boolean;
   settings: Partial<UserSettingsDoc> | null;
   sessions: TimetableSession[];
   assessments: Assessment[];
+  homeReminders: HomeReminder[];
 }
 
 /**
  * Loads the authenticated user's saved settings (.ics URL, push subscription),
- * stored sessions, and assessments from `users/{userId}` in Firestore.
+ * stored sessions, assessments, and home reminders from `users/{userId}` in Firestore.
  */
 export async function loadCloudState(userId: string): Promise<LoadedCloudState> {
   if (!isFirebaseConfigured() || !userId) {
-    return { connected: false, settings: null, sessions: [], assessments: [] };
+    return {
+      connected: false,
+      settings: null,
+      sessions: [],
+      assessments: [],
+      homeReminders: [],
+    };
   }
 
   const userRef = getUserDocRef(userId);
   const sessionsRef = getSessionsCollectionRef(userId);
   const assessmentsRef = getAssessmentsCollectionRef(userId);
-  if (!userRef || !sessionsRef || !assessmentsRef) {
-    return { connected: false, settings: null, sessions: [], assessments: [] };
+  const homeRemindersRef = getHomeRemindersCollectionRef(userId);
+  if (!userRef || !sessionsRef || !assessmentsRef || !homeRemindersRef) {
+    return {
+      connected: false,
+      settings: null,
+      sessions: [],
+      assessments: [],
+      homeReminders: [],
+    };
   }
 
-  const [userSnap, sessionsSnap, assessmentsSnap] = await Promise.all([
-    getDoc(userRef),
-    getDocs(sessionsRef),
-    getDocs(assessmentsRef),
-  ]);
+  const [userSnap, sessionsSnap, assessmentsSnap, homeRemindersSnap] =
+    await Promise.all([
+      getDoc(userRef),
+      getDocs(sessionsRef),
+      getDocs(assessmentsRef),
+      getDocs(homeRemindersRef),
+    ]);
 
   const settings = userSnap.exists()
     ? (userSnap.data() as Partial<UserSettingsDoc>)
@@ -158,7 +187,33 @@ export async function loadCloudState(userId: string): Promise<LoadedCloudState> 
     `${a.dueDate}T${a.dueTime}`.localeCompare(`${b.dueDate}T${b.dueTime}`)
   );
 
-  return { connected: true, settings, sessions, assessments };
+  const homeReminders: HomeReminder[] = [];
+  homeRemindersSnap.forEach((docSnap) => {
+    const data = docSnap.data() as Partial<HomeReminder>;
+    if (!data.id || !data.title) return;
+    const nowIso = new Date().toISOString();
+    homeReminders.push({
+      id: data.id,
+      title: data.title,
+      notes: data.notes ?? "",
+      dueDate: data.dueDate || undefined,
+      dueTime: data.dueTime || undefined,
+      category: data.category ?? "",
+      priority: normalizeReminderPriority(data.priority),
+      repeatIntervalDays:
+        typeof data.repeatIntervalDays === "number" &&
+        data.repeatIntervalDays >= 1
+          ? Math.round(data.repeatIntervalDays)
+          : undefined,
+      notificationsEnabled: data.notificationsEnabled ?? true,
+      completed: Boolean(data.completed),
+      completedAt: data.completedAt,
+      createdAt: data.createdAt ?? nowIso,
+      updatedAt: data.updatedAt ?? nowIso,
+    });
+  });
+
+  return { connected: true, settings, sessions, assessments, homeReminders };
 }
 
 /**
@@ -411,5 +466,86 @@ export async function deleteAssessmentInCloud(
   );
 
   await deleteDoc(ref);
+  return true;
+}
+
+/**
+ * Creates or updates a single Home reminder under `users/{userId}/homeReminders`.
+ */
+export async function upsertHomeReminderInCloud(
+  userId: string,
+  reminder: HomeReminder
+): Promise<boolean> {
+  const db = getFirestoreDb();
+  if (!db || !userId) return false;
+
+  const ref = doc(
+    db,
+    "users",
+    userId,
+    "homeReminders",
+    toFirestoreDocId(reminder.id)
+  );
+
+  await setDoc(
+    ref,
+    stripUndefined({
+      ...reminder,
+      updatedAt: new Date().toISOString(),
+    }),
+    { merge: true }
+  );
+  return true;
+}
+
+/**
+ * Deletes a single Home reminder from `users/{userId}/homeReminders`.
+ */
+export async function deleteHomeReminderInCloud(
+  userId: string,
+  reminderId: string
+): Promise<boolean> {
+  const db = getFirestoreDb();
+  if (!db || !userId) return false;
+
+  const ref = doc(
+    db,
+    "users",
+    userId,
+    "homeReminders",
+    toFirestoreDocId(reminderId)
+  );
+
+  await deleteDoc(ref);
+  return true;
+}
+
+/**
+ * Deletes multiple Home reminders from `users/{userId}/homeReminders` in batches.
+ */
+export async function deleteHomeRemindersBatchInCloud(
+  userId: string,
+  reminderIds: string[]
+): Promise<boolean> {
+  const db = getFirestoreDb();
+  if (!db || !userId || reminderIds.length === 0) return false;
+
+  const CHUNK_SIZE = 450;
+  for (let i = 0; i < reminderIds.length; i += CHUNK_SIZE) {
+    const chunk = reminderIds.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const id of chunk) {
+      const ref = doc(
+        db,
+        "users",
+        userId,
+        "homeReminders",
+        toFirestoreDocId(id)
+      );
+      batch.delete(ref);
+    }
+    await batch.commit();
+  }
+
   return true;
 }

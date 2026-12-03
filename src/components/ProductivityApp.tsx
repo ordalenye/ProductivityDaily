@@ -7,15 +7,21 @@ import {
   CalendarCheck2,
   CalendarDays,
   CheckCircle2,
+  ChevronLeft,
   ClipboardCheck,
+  GraduationCap,
+  Home,
+  LayoutGrid,
   PlayCircle,
   Settings,
   X,
 } from "lucide-react";
 import type {
+  AppModuleKey,
   Assessment,
   AttendanceStatus,
   CountdownUnit,
+  HomeReminder,
   SyncCalendarResponse,
   TabKey,
   TimetableSession,
@@ -30,13 +36,21 @@ import {
   formatAssessmentReminderNotification,
   isAssessmentInNotifyWindow,
 } from "@/lib/assessmentUtils";
+import { formatHomeReminderNotification } from "@/lib/homeReminderUtils";
+import {
+  isWorkspaceModuleKey,
+  type ActiveWorkspaceModule,
+} from "@/lib/modules";
 import { formatShortDate, getRelativeDateISO } from "@/lib/dateUtils";
 import {
   deleteAssessmentInCloud,
+  deleteHomeReminderInCloud,
+  deleteHomeRemindersBatchInCloud,
   loadCloudState,
   saveSessionsBatchToCloud,
   saveUserSettingsToCloud,
   upsertAssessmentInCloud,
+  upsertHomeReminderInCloud,
   upsertSessionNotesInCloud,
   upsertSessionStatusInCloud,
   wipeAccountTimetableInCloud,
@@ -44,6 +58,8 @@ import {
 import { useAuth } from "@/hooks/useAuth";
 import { usePWA } from "@/hooks/usePWA";
 import { AuthGate } from "./AuthGate";
+import { ModuleHub } from "./ModuleHub";
+import { HomeModule, type HomeReminderDraft } from "./HomeModule";
 import { TodayTab } from "./TodayTab";
 import { CalendarTab } from "./CalendarTab";
 import { AssessmentsTab, type AssessmentDraft } from "./AssessmentsTab";
@@ -55,8 +71,10 @@ function storageKeysForUser(userId: string) {
   return {
     sessions: `proddaily_sessions_v2_${userId}`,
     assessments: `proddaily_assessments_v1_${userId}`,
+    homeReminders: `proddaily_home_reminders_v1_${userId}`,
     countdownUnit: `proddaily_assessment_unit_v1_${userId}`,
     lastAssessmentNotified: `proddaily_assessment_notified_v1_${userId}`,
+    lastHomeNotified: `proddaily_home_notified_v1_${userId}`,
     icsUrl: `proddaily_ics_url_v2_${userId}`,
     lastSynced: `proddaily_last_synced_v2_${userId}`,
   };
@@ -91,9 +109,11 @@ export function ProductivityApp() {
   const auth = useAuth();
   const userId = auth.user?.uid ?? null;
 
+  const [activeModule, setActiveModule] = useState<AppModuleKey>("hub");
   const [activeTab, setActiveTab] = useState<TabKey>("today");
   const [sessions, setSessions] = useState<TimetableSession[]>([]);
   const [assessments, setAssessments] = useState<Assessment[]>([]);
+  const [homeReminders, setHomeReminders] = useState<HomeReminder[]>([]);
   const [countdownUnit, setCountdownUnit] =
     useState<CountdownUnit>("days-hours");
   const [icsUrl, setIcsUrl] = useState<string>("");
@@ -115,6 +135,7 @@ export function ProductivityApp() {
 
   const sessionsRef = useRef<TimetableSession[]>(sessions);
   const assessmentsRef = useRef<Assessment[]>(assessments);
+  const homeRemindersRef = useRef<HomeReminder[]>(homeReminders);
   const toastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -124,6 +145,10 @@ export function ProductivityApp() {
   useEffect(() => {
     assessmentsRef.current = assessments;
   }, [assessments]);
+
+  useEffect(() => {
+    homeRemindersRef.current = homeReminders;
+  }, [homeReminders]);
 
   const showToast = useCallback(
     (variant: "success" | "error", title: string, subtitle?: string) => {
@@ -154,8 +179,20 @@ export function ProductivityApp() {
 
     try {
       const params = new URLSearchParams(window.location.search);
+      const moduleParam = params.get("module");
       const tabParam = params.get("tab") as TabKey | null;
-      if (tabParam && VALID_TABS.includes(tabParam)) {
+      if (isWorkspaceModuleKey(moduleParam)) {
+        setActiveModule(moduleParam);
+        if (
+          moduleParam === "university" &&
+          tabParam &&
+          VALID_TABS.includes(tabParam)
+        ) {
+          setActiveTab(tabParam);
+        }
+      } else if (tabParam && VALID_TABS.includes(tabParam)) {
+        // Backwards compatibility for legacy ?tab=... notification URLs
+        setActiveModule("university");
         setActiveTab(tabParam);
       }
 
@@ -187,6 +224,22 @@ export function ProductivityApp() {
         assessmentsRef.current = [];
       }
 
+      const storedHomeReminders = window.localStorage.getItem(
+        keys.homeReminders
+      );
+      if (storedHomeReminders) {
+        const parsedReminders = JSON.parse(
+          storedHomeReminders
+        ) as HomeReminder[];
+        if (Array.isArray(parsedReminders)) {
+          setHomeReminders(parsedReminders);
+          homeRemindersRef.current = parsedReminders;
+        }
+      } else {
+        setHomeReminders([]);
+        homeRemindersRef.current = [];
+      }
+
       const storedUnit = window.localStorage.getItem(
         keys.countdownUnit
       ) as CountdownUnit | null;
@@ -201,6 +254,8 @@ export function ProductivityApp() {
       sessionsRef.current = [];
       setAssessments([]);
       assessmentsRef.current = [];
+      setHomeReminders([]);
+      homeRemindersRef.current = [];
       setIcsUrl("");
       setLastSyncedAt(null);
     } finally {
@@ -241,6 +296,8 @@ export function ProductivityApp() {
         sessionsRef.current = cloud.sessions;
         setAssessments(cloud.assessments);
         assessmentsRef.current = cloud.assessments;
+        setHomeReminders(cloud.homeReminders);
+        homeRemindersRef.current = cloud.homeReminders;
       })
       .catch((err: unknown) => {
         if (!cancelled) {
@@ -277,6 +334,19 @@ export function ProductivityApp() {
       // Ignore storage quota issues
     }
   }, [assessments, userId, hydratedUserId]);
+
+  useEffect(() => {
+    if (!userId || hydratedUserId !== userId) return;
+    const keys = storageKeysForUser(userId);
+    try {
+      window.localStorage.setItem(
+        keys.homeReminders,
+        JSON.stringify(homeReminders)
+      );
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [homeReminders, userId, hydratedUserId]);
 
   // Trigger a once-per-day local notification when assessments are in their reminder window
   useEffect(() => {
@@ -320,7 +390,7 @@ export function ProductivityApp() {
               payload: {
                 title: reminder.title,
                 body: reminder.body,
-                url: "/?tab=assessments",
+                url: "/?module=university&tab=assessments",
                 tag: `assessments-reminder-${todayIso}`,
               },
             });
@@ -330,13 +400,73 @@ export function ProductivityApp() {
               icon: "/icons/icon-192x192.png",
               badge: "/icons/icon-192x192.png",
               tag: `assessments-reminder-${todayIso}`,
-              data: { url: "/?tab=assessments" },
+              data: { url: "/?module=university&tab=assessments" },
             });
           }
         })
         .catch(() => {});
     }
   }, [assessments, userId, hydratedUserId, pwa.notificationPermission]);
+
+  // Trigger a once-per-day local notification when Home reminders are due today or overdue
+  useEffect(() => {
+    if (
+      !userId ||
+      hydratedUserId !== userId ||
+      pwa.notificationPermission !== "granted"
+    ) {
+      return;
+    }
+
+    const todayIso = getRelativeDateISO(0);
+    const keys = storageKeysForUser(userId);
+    try {
+      if (window.localStorage.getItem(keys.lastHomeNotified) === todayIso) {
+        return;
+      }
+    } catch {
+      return;
+    }
+
+    const homeAlert = formatHomeReminderNotification(homeReminders, todayIso);
+    if (!homeAlert) return;
+
+    try {
+      window.localStorage.setItem(keys.lastHomeNotified, todayIso);
+    } catch {
+      // Ignore storage issues
+    }
+
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.ready
+        .then((registration) => {
+          const target =
+            registration.active ||
+            registration.waiting ||
+            navigator.serviceWorker.controller;
+          if (target) {
+            target.postMessage({
+              type: "SHOW_LOCAL_NOTIFICATION",
+              payload: {
+                title: homeAlert.title,
+                body: homeAlert.body,
+                url: "/?module=home",
+                tag: `home-reminders-${todayIso}`,
+              },
+            });
+          } else {
+            registration.showNotification(homeAlert.title, {
+              body: homeAlert.body,
+              icon: "/icons/icon-192x192.png",
+              badge: "/icons/icon-192x192.png",
+              tag: `home-reminders-${todayIso}`,
+              data: { url: "/?module=home" },
+            });
+          }
+        })
+        .catch(() => {});
+    }
+  }, [homeReminders, userId, hydratedUserId, pwa.notificationPermission]);
 
   // Auto-delete (archive from Catch-Up) completed or binned items older than 3 days
   useEffect(() => {
@@ -820,6 +950,201 @@ export function ProductivityApp() {
     }
   };
 
+  const handleSaveHomeReminder = (draft: HomeReminderDraft) => {
+    const nowIso = new Date().toISOString();
+    const existing = draft.id
+      ? homeRemindersRef.current.find((r) => r.id === draft.id)
+      : undefined;
+
+    const savedReminder: HomeReminder = existing
+      ? {
+          ...existing,
+          title: draft.title,
+          notes: draft.notes,
+          dueDate: draft.dueDate || undefined,
+          dueTime: draft.dueTime || undefined,
+          category: draft.category,
+          priority: draft.priority,
+          repeatIntervalDays:
+            draft.repeatIntervalDays > 0 ? draft.repeatIntervalDays : undefined,
+          notificationsEnabled: draft.notificationsEnabled,
+          updatedAt: nowIso,
+        }
+      : {
+          id: `home-rem-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          title: draft.title,
+          notes: draft.notes,
+          dueDate: draft.dueDate || undefined,
+          dueTime: draft.dueTime || undefined,
+          category: draft.category,
+          priority: draft.priority,
+          repeatIntervalDays:
+            draft.repeatIntervalDays > 0 ? draft.repeatIntervalDays : undefined,
+          notificationsEnabled: draft.notificationsEnabled,
+          completed: false,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+
+    setHomeReminders((prev) =>
+      existing
+        ? prev.map((r) => (r.id === savedReminder.id ? savedReminder : r))
+        : [savedReminder, ...prev]
+    );
+
+    upsertHomeReminderInCloud(userId, savedReminder)
+      .then((saved) => {
+        if (saved) {
+          setCloudStatus("connected");
+          setCloudError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        setCloudStatus("error");
+        setCloudError(err instanceof Error ? err.message : String(err));
+      });
+
+    showToast(
+      "success",
+      existing ? "Reminder Updated" : "Reminder Added",
+      savedReminder.dueDate
+        ? `${savedReminder.title} · ${formatShortDate(savedReminder.dueDate)}`
+        : savedReminder.title
+    );
+  };
+
+  const handleCompleteHomeReminder = (id: string) => {
+    const target = homeRemindersRef.current.find((r) => r.id === id);
+    if (!target) return;
+
+    const nowIso = new Date().toISOString();
+    const repeatDays = target.repeatIntervalDays ?? 0;
+    let updated: HomeReminder;
+
+    if (repeatDays > 0) {
+      const baseDate = target.dueDate || getRelativeDateISO(0);
+      const nextDueDate = addDaysToIsoDate(baseDate, repeatDays);
+      updated = {
+        ...target,
+        dueDate: nextDueDate,
+        completed: false,
+        completedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      showToast(
+        "success",
+        "Reminder Completed",
+        `Next up: ${target.title} on ${formatShortDate(nextDueDate)}`
+      );
+    } else {
+      updated = {
+        ...target,
+        completed: true,
+        completedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      showToast("success", "Reminder Done", target.title);
+    }
+
+    setHomeReminders((prev) => prev.map((r) => (r.id === id ? updated : r)));
+
+    upsertHomeReminderInCloud(userId, updated)
+      .then((saved) => {
+        if (saved) {
+          setCloudStatus("connected");
+          setCloudError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        setCloudStatus("error");
+        setCloudError(err instanceof Error ? err.message : String(err));
+      });
+  };
+
+  const handleReopenHomeReminder = (id: string) => {
+    const target = homeRemindersRef.current.find((r) => r.id === id);
+    if (!target) return;
+
+    const updated: HomeReminder = {
+      ...target,
+      completed: false,
+      updatedAt: new Date().toISOString(),
+    };
+
+    setHomeReminders((prev) => prev.map((r) => (r.id === id ? updated : r)));
+
+    upsertHomeReminderInCloud(userId, updated)
+      .then((saved) => {
+        if (saved) {
+          setCloudStatus("connected");
+          setCloudError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        setCloudStatus("error");
+        setCloudError(err instanceof Error ? err.message : String(err));
+      });
+  };
+
+  const handleDeleteHomeReminder = (id: string) => {
+    const target = homeRemindersRef.current.find((r) => r.id === id);
+    setHomeReminders((prev) => prev.filter((r) => r.id !== id));
+
+    deleteHomeReminderInCloud(userId, id)
+      .then((saved) => {
+        if (saved) {
+          setCloudStatus("connected");
+          setCloudError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        setCloudStatus("error");
+        setCloudError(err instanceof Error ? err.message : String(err));
+      });
+
+    if (target) {
+      showToast("success", "Reminder Removed", target.title);
+    }
+  };
+
+  const handleClearCompletedHomeReminders = () => {
+    const completedIds = homeRemindersRef.current
+      .filter((r) => r.completed)
+      .map((r) => r.id);
+    if (completedIds.length === 0) return;
+
+    const completedSet = new Set(completedIds);
+    setHomeReminders((prev) => prev.filter((r) => !completedSet.has(r.id)));
+
+    deleteHomeRemindersBatchInCloud(userId, completedIds)
+      .then((saved) => {
+        if (saved) {
+          setCloudStatus("connected");
+          setCloudError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        setCloudStatus("error");
+        setCloudError(err instanceof Error ? err.message : String(err));
+      });
+
+    showToast(
+      "success",
+      "Completed Cleared",
+      `Removed ${completedIds.length} reminder${completedIds.length === 1 ? "" : "s"}.`
+    );
+  };
+
+  const handleOpenModule = (
+    moduleKey: ActiveWorkspaceModule,
+    uniTab?: TabKey
+  ) => {
+    setActiveModule(moduleKey);
+    if (moduleKey === "university" && uniTab) {
+      setActiveTab(uniTab);
+    }
+  };
+
   const todayIsoForBadge = getRelativeDateISO(0);
   const dueAssessmentCount = assessments.filter((a) =>
     isAssessmentInNotifyWindow(a, todayIsoForBadge)
@@ -855,7 +1180,9 @@ export function ProductivityApp() {
       {/* Subtle top ambient glow */}
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed inset-x-0 top-0 mx-auto h-40 max-w-md bg-gradient-to-b from-indigo-500/10 to-transparent"
+        className={`pointer-events-none fixed inset-x-0 top-0 mx-auto h-40 max-w-md bg-gradient-to-b to-transparent ${
+          activeModule === "home" ? "from-emerald-500/10" : "from-indigo-500/10"
+        }`}
       />
 
       {/* Confirmation Toast */}
@@ -900,7 +1227,46 @@ export function ProductivityApp() {
       )}
 
       {/* Main scrollable content */}
-      <main className="pt-safe pb-nav-safe relative z-10 flex-1 px-4">
+      <main
+        className={`pt-safe relative z-10 flex-1 px-4 ${
+          activeModule === "university" ? "pb-nav-safe" : "pb-safe"
+        }`}
+      >
+        {/* Top Module Breadcrumb Bar when inside a workspace module */}
+        {activeModule !== "hub" && (
+          <div className="mb-4 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveModule("hub")}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-zinc-900/90 px-2.5 py-1.5 text-xs font-semibold text-zinc-300 transition active:scale-95 hover:bg-zinc-800 hover:text-zinc-50"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              <LayoutGrid className="h-3.5 w-3.5 text-zinc-400" />
+              Modules
+            </button>
+
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+                activeModule === "university"
+                  ? "border-indigo-400/30 bg-indigo-500/15 text-indigo-200"
+                  : "border-emerald-400/30 bg-emerald-500/15 text-emerald-200"
+              }`}
+            >
+              {activeModule === "university" ? (
+                <>
+                  <GraduationCap className="h-3.5 w-3.5" />
+                  University
+                </>
+              ) : (
+                <>
+                  <Home className="h-3.5 w-3.5" />
+                  Home
+                </>
+              )}
+            </span>
+          </div>
+        )}
+
         {devModeActive && (
           <div className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-1.5 text-[11px] font-medium text-amber-200">
             <span className="inline-flex items-center gap-1.5">
@@ -916,106 +1282,144 @@ export function ProductivityApp() {
             </button>
           </div>
         )}
-        {activeTab === "today" && (
-          <TodayTab
-            sessions={sessions}
-            onSetStatus={handleSetStatus}
-            pwa={pwa}
-            devMode={devModeActive}
-          />
-        )}
-        {activeTab === "calendar" && (
-          <CalendarTab sessions={sessions} onSetStatus={handleSetStatus} />
-        )}
-        {activeTab === "assessments" && (
-          <AssessmentsTab
-            assessments={assessments}
-            countdownUnit={countdownUnit}
-            onChangeCountdownUnit={handleChangeCountdownUnit}
-            onSaveAssessment={handleSaveAssessment}
-            onCompleteAssessment={handleCompleteAssessment}
-            onReopenAssessment={handleReopenAssessment}
-            onDeleteAssessment={handleDeleteAssessment}
-            pwa={pwa}
-          />
-        )}
-        {activeTab === "catch-up" && (
-          <CatchUpTab
-            sessions={sessions}
-            onSetStatus={handleSetStatus}
-            onUpdateNotes={handleUpdateNotes}
-            onClearSection={handleClearCatchUpSection}
-          />
-        )}
-        {activeTab === "stats" && <StatsTab sessions={sessions} />}
-        {activeTab === "settings" && (
-          <SettingsTab
+
+        {/* Main Screen (Module Hub) */}
+        {activeModule === "hub" && (
+          <ModuleHub
             account={{
               displayName: auth.user.displayName,
               email: auth.user.email,
               photoURL: auth.user.photoURL,
             }}
-            onSignOut={auth.signOut}
-            isDevAccount={isDevAccount}
-            devMode={devModeActive}
-            onToggleDevMode={() => setDevMode((prev) => !prev)}
-            icsUrl={icsUrl}
-            lastSyncedAt={lastSyncedAt}
+            sessions={sessions}
+            assessments={assessments}
+            homeReminders={homeReminders}
             cloudStatus={cloudStatus}
-            cloudError={cloudError}
-            onSaveIcsUrl={handleSaveIcsUrl}
-            onSyncNow={handleSyncNow}
-            onWipeTimetable={handleWipeTimetable}
+            onOpenModule={handleOpenModule}
+            onSignOut={auth.signOut}
+          />
+        )}
+
+        {/* Home Module */}
+        {activeModule === "home" && (
+          <HomeModule
+            reminders={homeReminders}
+            onSaveReminder={handleSaveHomeReminder}
+            onCompleteReminder={handleCompleteHomeReminder}
+            onReopenReminder={handleReopenHomeReminder}
+            onDeleteReminder={handleDeleteHomeReminder}
+            onClearCompleted={handleClearCompletedHomeReminders}
             pwa={pwa}
           />
         )}
+
+        {/* University Module */}
+        {activeModule === "university" && (
+          <>
+            {activeTab === "today" && (
+              <TodayTab
+                sessions={sessions}
+                onSetStatus={handleSetStatus}
+                pwa={pwa}
+                devMode={devModeActive}
+              />
+            )}
+            {activeTab === "calendar" && (
+              <CalendarTab sessions={sessions} onSetStatus={handleSetStatus} />
+            )}
+            {activeTab === "assessments" && (
+              <AssessmentsTab
+                assessments={assessments}
+                countdownUnit={countdownUnit}
+                onChangeCountdownUnit={handleChangeCountdownUnit}
+                onSaveAssessment={handleSaveAssessment}
+                onCompleteAssessment={handleCompleteAssessment}
+                onReopenAssessment={handleReopenAssessment}
+                onDeleteAssessment={handleDeleteAssessment}
+                pwa={pwa}
+              />
+            )}
+            {activeTab === "catch-up" && (
+              <CatchUpTab
+                sessions={sessions}
+                onSetStatus={handleSetStatus}
+                onUpdateNotes={handleUpdateNotes}
+                onClearSection={handleClearCatchUpSection}
+              />
+            )}
+            {activeTab === "stats" && <StatsTab sessions={sessions} />}
+            {activeTab === "settings" && (
+              <SettingsTab
+                account={{
+                  displayName: auth.user.displayName,
+                  email: auth.user.email,
+                  photoURL: auth.user.photoURL,
+                }}
+                onSignOut={auth.signOut}
+                isDevAccount={isDevAccount}
+                devMode={devModeActive}
+                onToggleDevMode={() => setDevMode((prev) => !prev)}
+                icsUrl={icsUrl}
+                lastSyncedAt={lastSyncedAt}
+                cloudStatus={cloudStatus}
+                cloudError={cloudError}
+                onSaveIcsUrl={handleSaveIcsUrl}
+                onSyncNow={handleSyncNow}
+                onWipeTimetable={handleWipeTimetable}
+                pwa={pwa}
+              />
+            )}
+          </>
+        )}
       </main>
 
-      {/* Bottom iOS-style frosted tab bar */}
-      <nav
-        aria-label="Primary navigation"
-        className="pb-safe fixed inset-x-0 bottom-0 z-30 mx-auto max-w-md border-t border-white/10 bg-zinc-950/85 backdrop-blur-xl"
-      >
-        <div className="grid grid-cols-6 px-1 pt-2">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeTab === item.key;
+      {/* Bottom iOS-style frosted tab bar (University module) */}
+      {activeModule === "university" && (
+        <nav
+          aria-label="University navigation"
+          className="pb-safe fixed inset-x-0 bottom-0 z-30 mx-auto max-w-md border-t border-white/10 bg-zinc-950/85 backdrop-blur-xl"
+        >
+          <div className="grid grid-cols-6 px-1 pt-2">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.key;
 
-            return (
-              <button
-                key={item.key}
-                type="button"
-                aria-current={isActive ? "page" : undefined}
-                onClick={() => setActiveTab(item.key)}
-                className={`relative flex min-h-[50px] flex-col items-center justify-center gap-1 rounded-xl px-0.5 py-1 transition active:scale-95 ${
-                  isActive
-                    ? "text-indigo-400"
-                    : "text-zinc-500 hover:text-zinc-300"
-                }`}
-              >
-                <span className="relative">
-                  <Icon
-                    className="h-5 w-5"
-                    strokeWidth={isActive ? 2.25 : 1.85}
-                  />
-                  {item.badge !== undefined && (
-                    <span className="absolute -right-2.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold leading-none text-white ring-2 ring-zinc-950">
-                      {item.badge}
-                    </span>
-                  )}
-                </span>
-                <span
-                  className={`truncate text-[10px] font-medium leading-none ${
-                    isActive ? "text-indigo-300" : "text-zinc-500"
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  aria-current={isActive ? "page" : undefined}
+                  onClick={() => setActiveTab(item.key)}
+                  className={`relative flex min-h-[50px] flex-col items-center justify-center gap-1 rounded-xl px-0.5 py-1 transition active:scale-95 ${
+                    isActive
+                      ? "text-indigo-400"
+                      : "text-zinc-500 hover:text-zinc-300"
                   }`}
                 >
-                  {item.label}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </nav>
+                  <span className="relative">
+                    <Icon
+                      className="h-5 w-5"
+                      strokeWidth={isActive ? 2.25 : 1.85}
+                    />
+                    {item.badge !== undefined && (
+                      <span className="absolute -right-2.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold leading-none text-white ring-2 ring-zinc-950">
+                        {item.badge}
+                      </span>
+                    )}
+                  </span>
+                  <span
+                    className={`truncate text-[10px] font-medium leading-none ${
+                      isActive ? "text-indigo-300" : "text-zinc-500"
+                    }`}
+                  >
+                    {item.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
     </div>
   );
 }

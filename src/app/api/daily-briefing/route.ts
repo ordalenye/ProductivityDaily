@@ -13,8 +13,11 @@ import {
   sendWebPushNotification,
 } from "@/lib/webPush";
 import { formatAssessmentReminderNotification } from "@/lib/assessmentUtils";
+import { formatHomeReminderNotification } from "@/lib/homeReminderUtils";
 import type {
   Assessment,
+  HomeReminder,
+  ReminderPriority,
   TimetableSession,
   UserSettingsDoc,
 } from "@/types/timetable";
@@ -78,6 +81,7 @@ async function handleDailyBriefing(request: Request) {
       sent: boolean;
       resyncedCount: number;
       assessmentRemindersCount: number;
+      homeRemindersCount: number;
       error?: string;
     }> = [];
 
@@ -188,7 +192,7 @@ async function handleDailyBriefing(request: Request) {
         await sendWebPushNotification(subscription, {
           title: briefing.title,
           body: briefing.body,
-          url: "/?tab=today",
+          url: "/?module=university&tab=today",
           tag: `daily-briefing-${todayIso}`,
         });
 
@@ -237,7 +241,7 @@ async function handleDailyBriefing(request: Request) {
             await sendWebPushNotification(subscription, {
               title: reminder.title,
               body: reminder.body,
-              url: "/?tab=assessments",
+              url: "/?module=university&tab=assessments",
               tag: `assessments-reminder-${todayIso}`,
             });
             assessmentRemindersCount = reminder.dueCount;
@@ -246,11 +250,66 @@ async function handleDailyBriefing(request: Request) {
           // Don't fail the daily briefing if assessment reminder lookup fails
         }
 
+        // Check active Home reminders due today or overdue
+        let homeRemindersCount = 0;
+        try {
+          const homeRemindersSnap = await userDoc.ref
+            .collection("homeReminders")
+            .get();
+          const homeReminders: HomeReminder[] = [];
+          homeRemindersSnap.forEach((docSnap) => {
+            const data = docSnap.data() as Partial<HomeReminder>;
+            if (!data.id || !data.title) return;
+            const priority: ReminderPriority =
+              data.priority === "high" ||
+              data.priority === "low" ||
+              data.priority === "normal"
+                ? data.priority
+                : "normal";
+            homeReminders.push({
+              id: data.id,
+              title: data.title,
+              notes: data.notes ?? "",
+              dueDate: data.dueDate || undefined,
+              dueTime: data.dueTime || undefined,
+              category: data.category ?? "",
+              priority,
+              repeatIntervalDays:
+                typeof data.repeatIntervalDays === "number" &&
+                data.repeatIntervalDays >= 1
+                  ? Math.round(data.repeatIntervalDays)
+                  : undefined,
+              notificationsEnabled: data.notificationsEnabled ?? true,
+              completed: Boolean(data.completed),
+              completedAt: data.completedAt,
+              createdAt: data.createdAt ?? new Date().toISOString(),
+              updatedAt: data.updatedAt ?? new Date().toISOString(),
+            });
+          });
+
+          const homeReminderAlert = formatHomeReminderNotification(
+            homeReminders,
+            todayIso
+          );
+          if (homeReminderAlert) {
+            await sendWebPushNotification(subscription, {
+              title: homeReminderAlert.title,
+              body: homeReminderAlert.body,
+              url: "/?module=home",
+              tag: `home-reminders-${todayIso}`,
+            });
+            homeRemindersCount = homeReminderAlert.dueCount;
+          }
+        } catch {
+          // Don't fail the daily briefing if Home reminder lookup fails
+        }
+
         results.push({
           userId,
           sent: true,
           resyncedCount,
           assessmentRemindersCount,
+          homeRemindersCount,
         });
       } catch (err) {
         results.push({
@@ -258,6 +317,7 @@ async function handleDailyBriefing(request: Request) {
           sent: false,
           resyncedCount: 0,
           assessmentRemindersCount: 0,
+          homeRemindersCount: 0,
           error: err instanceof Error ? err.message : "Push failed",
         });
       }
