@@ -7,12 +7,15 @@ import {
   CalendarCheck2,
   CalendarDays,
   CheckCircle2,
+  ClipboardCheck,
   PlayCircle,
   Settings,
   X,
 } from "lucide-react";
 import type {
+  Assessment,
   AttendanceStatus,
+  CountdownUnit,
   SyncCalendarResponse,
   TabKey,
   TimetableSession,
@@ -23,9 +26,17 @@ import {
 } from "@/lib/mergeSessions";
 import { isDevEmail } from "@/lib/devMode";
 import {
+  addDaysToIsoDate,
+  formatAssessmentReminderNotification,
+  isAssessmentInNotifyWindow,
+} from "@/lib/assessmentUtils";
+import { formatShortDate, getRelativeDateISO } from "@/lib/dateUtils";
+import {
+  deleteAssessmentInCloud,
   loadCloudState,
   saveSessionsBatchToCloud,
   saveUserSettingsToCloud,
+  upsertAssessmentInCloud,
   upsertSessionNotesInCloud,
   upsertSessionStatusInCloud,
   wipeAccountTimetableInCloud,
@@ -35,6 +46,7 @@ import { usePWA } from "@/hooks/usePWA";
 import { AuthGate } from "./AuthGate";
 import { TodayTab } from "./TodayTab";
 import { CalendarTab } from "./CalendarTab";
+import { AssessmentsTab, type AssessmentDraft } from "./AssessmentsTab";
 import { CatchUpTab } from "./CatchUpTab";
 import { StatsTab } from "./StatsTab";
 import { SettingsTab, type SyncActionResult } from "./SettingsTab";
@@ -42,6 +54,9 @@ import { SettingsTab, type SyncActionResult } from "./SettingsTab";
 function storageKeysForUser(userId: string) {
   return {
     sessions: `proddaily_sessions_v2_${userId}`,
+    assessments: `proddaily_assessments_v1_${userId}`,
+    countdownUnit: `proddaily_assessment_unit_v1_${userId}`,
+    lastAssessmentNotified: `proddaily_assessment_notified_v1_${userId}`,
     icsUrl: `proddaily_ics_url_v2_${userId}`,
     lastSynced: `proddaily_last_synced_v2_${userId}`,
   };
@@ -50,9 +65,17 @@ function storageKeysForUser(userId: string) {
 const VALID_TABS: TabKey[] = [
   "today",
   "calendar",
+  "assessments",
   "catch-up",
   "stats",
   "settings",
+];
+
+const VALID_COUNTDOWN_UNITS: CountdownUnit[] = [
+  "days-hours",
+  "hours",
+  "minutes",
+  "seconds",
 ];
 
 const CATCH_UP_RETENTION_MS = 3 * 24 * 60 * 60 * 1000;
@@ -70,6 +93,9 @@ export function ProductivityApp() {
 
   const [activeTab, setActiveTab] = useState<TabKey>("today");
   const [sessions, setSessions] = useState<TimetableSession[]>([]);
+  const [assessments, setAssessments] = useState<Assessment[]>([]);
+  const [countdownUnit, setCountdownUnit] =
+    useState<CountdownUnit>("days-hours");
   const [icsUrl, setIcsUrl] = useState<string>("");
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [hydratedUserId, setHydratedUserId] = useState<string | null>(null);
@@ -88,11 +114,16 @@ export function ProductivityApp() {
   }, [userId, isDevAccount]);
 
   const sessionsRef = useRef<TimetableSession[]>(sessions);
+  const assessmentsRef = useRef<Assessment[]>(assessments);
   const toastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     sessionsRef.current = sessions;
   }, [sessions]);
+
+  useEffect(() => {
+    assessmentsRef.current = assessments;
+  }, [assessments]);
 
   const showToast = useCallback(
     (variant: "success" | "error", title: string, subtitle?: string) => {
@@ -144,11 +175,32 @@ export function ProductivityApp() {
         sessionsRef.current = [];
       }
 
+      const storedAssessments = window.localStorage.getItem(keys.assessments);
+      if (storedAssessments) {
+        const parsedAssessments = JSON.parse(storedAssessments) as Assessment[];
+        if (Array.isArray(parsedAssessments)) {
+          setAssessments(parsedAssessments);
+          assessmentsRef.current = parsedAssessments;
+        }
+      } else {
+        setAssessments([]);
+        assessmentsRef.current = [];
+      }
+
+      const storedUnit = window.localStorage.getItem(
+        keys.countdownUnit
+      ) as CountdownUnit | null;
+      if (storedUnit && VALID_COUNTDOWN_UNITS.includes(storedUnit)) {
+        setCountdownUnit(storedUnit);
+      }
+
       setIcsUrl(window.localStorage.getItem(keys.icsUrl) ?? "");
       setLastSyncedAt(window.localStorage.getItem(keys.lastSynced) ?? null);
     } catch {
       setSessions([]);
       sessionsRef.current = [];
+      setAssessments([]);
+      assessmentsRef.current = [];
       setIcsUrl("");
       setLastSyncedAt(null);
     } finally {
@@ -179,8 +231,16 @@ export function ProductivityApp() {
         if (cloud.settings?.lastSyncedAt !== undefined) {
           setLastSyncedAt(cloud.settings.lastSyncedAt);
         }
+        if (
+          cloud.settings?.assessmentCountdownUnit &&
+          VALID_COUNTDOWN_UNITS.includes(cloud.settings.assessmentCountdownUnit)
+        ) {
+          setCountdownUnit(cloud.settings.assessmentCountdownUnit);
+        }
         setSessions(cloud.sessions);
         sessionsRef.current = cloud.sessions;
+        setAssessments(cloud.assessments);
+        assessmentsRef.current = cloud.assessments;
       })
       .catch((err: unknown) => {
         if (!cancelled) {
@@ -204,6 +264,79 @@ export function ProductivityApp() {
       // Ignore storage quota issues
     }
   }, [sessions, userId, hydratedUserId]);
+
+  useEffect(() => {
+    if (!userId || hydratedUserId !== userId) return;
+    const keys = storageKeysForUser(userId);
+    try {
+      window.localStorage.setItem(
+        keys.assessments,
+        JSON.stringify(assessments)
+      );
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [assessments, userId, hydratedUserId]);
+
+  // Trigger a once-per-day local notification when assessments are in their reminder window
+  useEffect(() => {
+    if (
+      !userId ||
+      hydratedUserId !== userId ||
+      pwa.notificationPermission !== "granted"
+    ) {
+      return;
+    }
+
+    const todayIso = getRelativeDateISO(0);
+    const keys = storageKeysForUser(userId);
+    try {
+      if (window.localStorage.getItem(keys.lastAssessmentNotified) === todayIso) {
+        return;
+      }
+    } catch {
+      return;
+    }
+
+    const reminder = formatAssessmentReminderNotification(assessments, todayIso);
+    if (!reminder) return;
+
+    try {
+      window.localStorage.setItem(keys.lastAssessmentNotified, todayIso);
+    } catch {
+      // Ignore storage issues
+    }
+
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.ready
+        .then((registration) => {
+          const target =
+            registration.active ||
+            registration.waiting ||
+            navigator.serviceWorker.controller;
+          if (target) {
+            target.postMessage({
+              type: "SHOW_LOCAL_NOTIFICATION",
+              payload: {
+                title: reminder.title,
+                body: reminder.body,
+                url: "/?tab=assessments",
+                tag: `assessments-reminder-${todayIso}`,
+              },
+            });
+          } else {
+            registration.showNotification(reminder.title, {
+              body: reminder.body,
+              icon: "/icons/icon-192x192.png",
+              badge: "/icons/icon-192x192.png",
+              tag: `assessments-reminder-${todayIso}`,
+              data: { url: "/?tab=assessments" },
+            });
+          }
+        })
+        .catch(() => {});
+    }
+  }, [assessments, userId, hydratedUserId, pwa.notificationPermission]);
 
   // Auto-delete (archive from Catch-Up) completed or binned items older than 3 days
   useEffect(() => {
@@ -505,6 +638,192 @@ export function ProductivityApp() {
     }
   };
 
+  const handleChangeCountdownUnit = (unit: CountdownUnit) => {
+    const keys = storageKeysForUser(userId);
+    setCountdownUnit(unit);
+    try {
+      window.localStorage.setItem(keys.countdownUnit, unit);
+    } catch {
+      // Ignore
+    }
+
+    saveUserSettingsToCloud(userId, { assessmentCountdownUnit: unit })
+      .then((saved) => {
+        if (saved) {
+          setCloudStatus("connected");
+          setCloudError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        setCloudStatus("error");
+        setCloudError(err instanceof Error ? err.message : String(err));
+      });
+  };
+
+  const handleSaveAssessment = (draft: AssessmentDraft) => {
+    const nowIso = new Date().toISOString();
+    const existing = draft.id
+      ? assessmentsRef.current.find((a) => a.id === draft.id)
+      : undefined;
+
+    const savedAssessment: Assessment = existing
+      ? {
+          ...existing,
+          title: draft.title,
+          moduleCode: draft.moduleCode,
+          dueDate: draft.dueDate,
+          dueTime: draft.dueTime,
+          isRecurring: draft.isRecurring,
+          recurrenceIntervalDays: draft.recurrenceIntervalDays,
+          notifyDaysBefore: draft.notifyDaysBefore,
+          notificationsEnabled: draft.notificationsEnabled,
+          notes: draft.notes,
+          updatedAt: nowIso,
+        }
+      : {
+          id: `assessment-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          title: draft.title,
+          moduleCode: draft.moduleCode,
+          dueDate: draft.dueDate,
+          dueTime: draft.dueTime,
+          isRecurring: draft.isRecurring,
+          recurrenceIntervalDays: draft.recurrenceIntervalDays,
+          notifyDaysBefore: draft.notifyDaysBefore,
+          notificationsEnabled: draft.notificationsEnabled,
+          completed: false,
+          completedCount: 0,
+          notes: draft.notes,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+
+    setAssessments((prev) =>
+      existing
+        ? prev.map((a) => (a.id === savedAssessment.id ? savedAssessment : a))
+        : [...prev, savedAssessment]
+    );
+
+    upsertAssessmentInCloud(userId, savedAssessment)
+      .then((saved) => {
+        if (saved) {
+          setCloudStatus("connected");
+          setCloudError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        setCloudStatus("error");
+        setCloudError(err instanceof Error ? err.message : String(err));
+      });
+
+    showToast(
+      "success",
+      existing ? "Assessment Updated" : "Assessment Added",
+      `${savedAssessment.title} · due ${formatShortDate(savedAssessment.dueDate)}`
+    );
+  };
+
+  const handleCompleteAssessment = (id: string) => {
+    const target = assessmentsRef.current.find((a) => a.id === id);
+    if (!target) return;
+
+    const nowIso = new Date().toISOString();
+    let updated: Assessment;
+
+    if (target.isRecurring) {
+      const interval = Math.max(1, target.recurrenceIntervalDays || 7);
+      const nextDueDate = addDaysToIsoDate(target.dueDate, interval);
+      updated = {
+        ...target,
+        dueDate: nextDueDate,
+        completed: false,
+        completedAt: nowIso,
+        completedCount: (target.completedCount ?? 0) + 1,
+        updatedAt: nowIso,
+      };
+      showToast(
+        "success",
+        "Cycle Completed",
+        `${target.title} moved to ${formatShortDate(nextDueDate)} (+${interval}d)`
+      );
+    } else {
+      updated = {
+        ...target,
+        completed: true,
+        completedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      showToast(
+        "success",
+        "Assessment Done",
+        `Daily reminders stopped for ${target.title}.`
+      );
+    }
+
+    setAssessments((prev) => prev.map((a) => (a.id === id ? updated : a)));
+
+    upsertAssessmentInCloud(userId, updated)
+      .then((saved) => {
+        if (saved) {
+          setCloudStatus("connected");
+          setCloudError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        setCloudStatus("error");
+        setCloudError(err instanceof Error ? err.message : String(err));
+      });
+  };
+
+  const handleReopenAssessment = (id: string) => {
+    const target = assessmentsRef.current.find((a) => a.id === id);
+    if (!target) return;
+
+    const updated: Assessment = {
+      ...target,
+      completed: false,
+      updatedAt: new Date().toISOString(),
+    };
+
+    setAssessments((prev) => prev.map((a) => (a.id === id ? updated : a)));
+
+    upsertAssessmentInCloud(userId, updated)
+      .then((saved) => {
+        if (saved) {
+          setCloudStatus("connected");
+          setCloudError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        setCloudStatus("error");
+        setCloudError(err instanceof Error ? err.message : String(err));
+      });
+  };
+
+  const handleDeleteAssessment = (id: string) => {
+    const target = assessmentsRef.current.find((a) => a.id === id);
+    setAssessments((prev) => prev.filter((a) => a.id !== id));
+
+    deleteAssessmentInCloud(userId, id)
+      .then((saved) => {
+        if (saved) {
+          setCloudStatus("connected");
+          setCloudError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        setCloudStatus("error");
+        setCloudError(err instanceof Error ? err.message : String(err));
+      });
+
+    if (target) {
+      showToast("success", "Assessment Removed", target.title);
+    }
+  };
+
+  const todayIsoForBadge = getRelativeDateISO(0);
+  const dueAssessmentCount = assessments.filter((a) =>
+    isAssessmentInNotifyWindow(a, todayIsoForBadge)
+  ).length;
   const missedCount = sessions.filter((s) => s.status === "missed").length;
 
   const navItems: {
@@ -515,6 +834,12 @@ export function ProductivityApp() {
   }[] = [
     { key: "today", label: "Today", icon: CalendarCheck2 },
     { key: "calendar", label: "Calendar", icon: CalendarDays },
+    {
+      key: "assessments",
+      label: "Assessments",
+      icon: ClipboardCheck,
+      badge: dueAssessmentCount > 0 ? dueAssessmentCount : undefined,
+    },
     {
       key: "catch-up",
       label: "Catch-Up",
@@ -602,6 +927,18 @@ export function ProductivityApp() {
         {activeTab === "calendar" && (
           <CalendarTab sessions={sessions} onSetStatus={handleSetStatus} />
         )}
+        {activeTab === "assessments" && (
+          <AssessmentsTab
+            assessments={assessments}
+            countdownUnit={countdownUnit}
+            onChangeCountdownUnit={handleChangeCountdownUnit}
+            onSaveAssessment={handleSaveAssessment}
+            onCompleteAssessment={handleCompleteAssessment}
+            onReopenAssessment={handleReopenAssessment}
+            onDeleteAssessment={handleDeleteAssessment}
+            pwa={pwa}
+          />
+        )}
         {activeTab === "catch-up" && (
           <CatchUpTab
             sessions={sessions}
@@ -639,7 +976,7 @@ export function ProductivityApp() {
         aria-label="Primary navigation"
         className="pb-safe fixed inset-x-0 bottom-0 z-30 mx-auto max-w-md border-t border-white/10 bg-zinc-950/85 backdrop-blur-xl"
       >
-        <div className="grid grid-cols-5 px-1 pt-2">
+        <div className="grid grid-cols-6 px-1 pt-2">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.key;
@@ -650,7 +987,7 @@ export function ProductivityApp() {
                 type="button"
                 aria-current={isActive ? "page" : undefined}
                 onClick={() => setActiveTab(item.key)}
-                className={`relative flex min-h-[50px] flex-col items-center justify-center gap-1 rounded-xl px-1 py-1 transition active:scale-95 ${
+                className={`relative flex min-h-[50px] flex-col items-center justify-center gap-1 rounded-xl px-0.5 py-1 transition active:scale-95 ${
                   isActive
                     ? "text-indigo-400"
                     : "text-zinc-500 hover:text-zinc-300"
@@ -668,7 +1005,7 @@ export function ProductivityApp() {
                   )}
                 </span>
                 <span
-                  className={`text-[11px] font-medium leading-none ${
+                  className={`truncate text-[10px] font-medium leading-none ${
                     isActive ? "text-indigo-300" : "text-zinc-500"
                   }`}
                 >

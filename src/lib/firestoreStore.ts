@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -9,6 +10,7 @@ import {
 import { getFirestoreDb, isFirebaseConfigured } from "@/lib/firebase";
 import { normalizeAttendanceStatus } from "@/lib/mergeSessions";
 import type {
+  Assessment,
   AttendanceStatus,
   StoredPushSubscription,
   TimetableSession,
@@ -45,30 +47,39 @@ function getSessionsCollectionRef(userId: string) {
   return collection(db, "users", userId, "sessions");
 }
 
+function getAssessmentsCollectionRef(userId: string) {
+  const db = getFirestoreDb();
+  if (!db || !userId) return null;
+  return collection(db, "users", userId, "assessments");
+}
+
 export interface LoadedCloudState {
   connected: boolean;
   settings: Partial<UserSettingsDoc> | null;
   sessions: TimetableSession[];
+  assessments: Assessment[];
 }
 
 /**
- * Loads the authenticated user's saved settings (.ics URL, push subscription) and all stored sessions
- * from `users/{userId}` in Firestore.
+ * Loads the authenticated user's saved settings (.ics URL, push subscription),
+ * stored sessions, and assessments from `users/{userId}` in Firestore.
  */
 export async function loadCloudState(userId: string): Promise<LoadedCloudState> {
   if (!isFirebaseConfigured() || !userId) {
-    return { connected: false, settings: null, sessions: [] };
+    return { connected: false, settings: null, sessions: [], assessments: [] };
   }
 
   const userRef = getUserDocRef(userId);
   const sessionsRef = getSessionsCollectionRef(userId);
-  if (!userRef || !sessionsRef) {
-    return { connected: false, settings: null, sessions: [] };
+  const assessmentsRef = getAssessmentsCollectionRef(userId);
+  if (!userRef || !sessionsRef || !assessmentsRef) {
+    return { connected: false, settings: null, sessions: [], assessments: [] };
   }
 
-  const [userSnap, sessionsSnap] = await Promise.all([
+  const [userSnap, sessionsSnap, assessmentsSnap] = await Promise.all([
     getDoc(userRef),
     getDocs(sessionsRef),
+    getDocs(assessmentsRef),
   ]);
 
   const settings = userSnap.exists()
@@ -112,7 +123,42 @@ export async function loadCloudState(userId: string): Promise<LoadedCloudState> 
     )
   );
 
-  return { connected: true, settings, sessions };
+  const assessments: Assessment[] = [];
+  assessmentsSnap.forEach((docSnap) => {
+    const data = docSnap.data() as Partial<Assessment>;
+    if (!data.id || !data.title || !data.dueDate) return;
+    const nowIso = new Date().toISOString();
+    assessments.push({
+      id: data.id,
+      title: data.title,
+      moduleCode: data.moduleCode ?? "",
+      dueDate: data.dueDate,
+      dueTime: data.dueTime ?? "09:00",
+      isRecurring: Boolean(data.isRecurring),
+      recurrenceIntervalDays:
+        typeof data.recurrenceIntervalDays === "number" &&
+        data.recurrenceIntervalDays >= 1
+          ? Math.round(data.recurrenceIntervalDays)
+          : 7,
+      notifyDaysBefore:
+        typeof data.notifyDaysBefore === "number" && data.notifyDaysBefore >= 0
+          ? Math.round(data.notifyDaysBefore)
+          : 3,
+      notificationsEnabled: data.notificationsEnabled ?? true,
+      completed: Boolean(data.completed),
+      completedAt: data.completedAt,
+      completedCount: data.completedCount ?? 0,
+      notes: data.notes ?? "",
+      createdAt: data.createdAt ?? nowIso,
+      updatedAt: data.updatedAt ?? nowIso,
+    });
+  });
+
+  assessments.sort((a, b) =>
+    `${a.dueDate}T${a.dueTime}`.localeCompare(`${b.dueDate}T${b.dueTime}`)
+  );
+
+  return { connected: true, settings, sessions, assessments };
 }
 
 /**
@@ -314,5 +360,56 @@ export async function wipeAccountTimetableInCloud(
     { merge: true }
   );
 
+  return true;
+}
+
+/**
+ * Creates or updates a single assessment under `users/{userId}/assessments`.
+ */
+export async function upsertAssessmentInCloud(
+  userId: string,
+  assessment: Assessment
+): Promise<boolean> {
+  const db = getFirestoreDb();
+  if (!db || !userId) return false;
+
+  const ref = doc(
+    db,
+    "users",
+    userId,
+    "assessments",
+    toFirestoreDocId(assessment.id)
+  );
+
+  await setDoc(
+    ref,
+    stripUndefined({
+      ...assessment,
+      updatedAt: new Date().toISOString(),
+    }),
+    { merge: true }
+  );
+  return true;
+}
+
+/**
+ * Deletes a single assessment from `users/{userId}/assessments`.
+ */
+export async function deleteAssessmentInCloud(
+  userId: string,
+  assessmentId: string
+): Promise<boolean> {
+  const db = getFirestoreDb();
+  if (!db || !userId) return false;
+
+  const ref = doc(
+    db,
+    "users",
+    userId,
+    "assessments",
+    toFirestoreDocId(assessmentId)
+  );
+
+  await deleteDoc(ref);
   return true;
 }

@@ -7,7 +7,41 @@ export type AttendanceStatus =
   | "caught_up"
   | "binned";
 
-export type TabKey = "today" | "calendar" | "catch-up" | "stats" | "settings";
+export type TabKey =
+  | "today"
+  | "calendar"
+  | "assessments"
+  | "catch-up"
+  | "stats"
+  | "settings";
+
+export type CountdownUnit = "days-hours" | "hours" | "minutes" | "seconds";
+
+export interface Assessment {
+  id: string;
+  title: string;
+  moduleCode?: string;
+  /** YYYY-MM-DD in local time */
+  dueDate: string;
+  /** 24h HH:MM format */
+  dueTime: string;
+  isRecurring: boolean;
+  /** Number of days between recurring assessments (e.g. 7 for weekly) */
+  recurrenceIntervalDays: number;
+  /** Number of days before dueDate to start sending daily notifications */
+  notifyDaysBefore: number;
+  /** Whether daily notifications are enabled for this assessment */
+  notificationsEnabled: boolean;
+  /** True once marked done (for non-recurring assessments) */
+  completed: boolean;
+  /** ISO timestamp when last marked done */
+  completedAt?: string;
+  /** Number of cycles completed (useful for recurring assessments) */
+  completedCount?: number;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface TimetableSession {
   id: string;
@@ -56,6 +90,7 @@ export interface UserSettingsDoc {
   lastSyncedAt: string | null;
   morningNotificationsEnabled: boolean;
   pushSubscription: StoredPushSubscription | null;
+  assessmentCountdownUnit?: CountdownUnit;
   updatedAt: string;
 }
 

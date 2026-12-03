@@ -12,7 +12,12 @@ import {
   isWebPushConfigured,
   sendWebPushNotification,
 } from "@/lib/webPush";
-import type { TimetableSession, UserSettingsDoc } from "@/types/timetable";
+import { formatAssessmentReminderNotification } from "@/lib/assessmentUtils";
+import type {
+  Assessment,
+  TimetableSession,
+  UserSettingsDoc,
+} from "@/types/timetable";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -72,6 +77,7 @@ async function handleDailyBriefing(request: Request) {
       userId: string;
       sent: boolean;
       resyncedCount: number;
+      assessmentRemindersCount: number;
       error?: string;
     }> = [];
 
@@ -186,12 +192,72 @@ async function handleDailyBriefing(request: Request) {
           tag: `daily-briefing-${todayIso}`,
         });
 
-        results.push({ userId, sent: true, resyncedCount });
+        // Check active assessments within their daily notification window
+        let assessmentRemindersCount = 0;
+        try {
+          const assessmentsSnap = await userDoc.ref
+            .collection("assessments")
+            .get();
+          const assessments: Assessment[] = [];
+          assessmentsSnap.forEach((docSnap) => {
+            const data = docSnap.data() as Partial<Assessment>;
+            if (!data.id || !data.title || !data.dueDate) return;
+            assessments.push({
+              id: data.id,
+              title: data.title,
+              moduleCode: data.moduleCode ?? "",
+              dueDate: data.dueDate,
+              dueTime: data.dueTime ?? "09:00",
+              isRecurring: Boolean(data.isRecurring),
+              recurrenceIntervalDays:
+                typeof data.recurrenceIntervalDays === "number" &&
+                data.recurrenceIntervalDays >= 1
+                  ? Math.round(data.recurrenceIntervalDays)
+                  : 7,
+              notifyDaysBefore:
+                typeof data.notifyDaysBefore === "number" &&
+                data.notifyDaysBefore >= 0
+                  ? Math.round(data.notifyDaysBefore)
+                  : 3,
+              notificationsEnabled: data.notificationsEnabled ?? true,
+              completed: Boolean(data.completed),
+              completedAt: data.completedAt,
+              completedCount: data.completedCount ?? 0,
+              notes: data.notes ?? "",
+              createdAt: data.createdAt ?? new Date().toISOString(),
+              updatedAt: data.updatedAt ?? new Date().toISOString(),
+            });
+          });
+
+          const reminder = formatAssessmentReminderNotification(
+            assessments,
+            todayIso
+          );
+          if (reminder) {
+            await sendWebPushNotification(subscription, {
+              title: reminder.title,
+              body: reminder.body,
+              url: "/?tab=assessments",
+              tag: `assessments-reminder-${todayIso}`,
+            });
+            assessmentRemindersCount = reminder.dueCount;
+          }
+        } catch {
+          // Don't fail the daily briefing if assessment reminder lookup fails
+        }
+
+        results.push({
+          userId,
+          sent: true,
+          resyncedCount,
+          assessmentRemindersCount,
+        });
       } catch (err) {
         results.push({
           userId,
           sent: false,
           resyncedCount: 0,
+          assessmentRemindersCount: 0,
           error: err instanceof Error ? err.message : "Push failed",
         });
       }
