@@ -7,7 +7,7 @@ export interface AppModuleDefinition {
   name: string;
   tagline: string;
   description: string;
-  accent: "indigo" | "emerald";
+  accent: "indigo" | "emerald" | "amber";
 }
 
 /**
@@ -22,6 +22,14 @@ export const APP_MODULES: AppModuleDefinition[] = [
     description:
       "Track lectures, calendar sync, live test countdowns, catch-up queue, and attendance stats.",
     accent: "indigo",
+  },
+  {
+    key: "focus",
+    name: "Study & Focus",
+    tagline: "Pomodoro · Stopwatch · Study Totals",
+    description:
+      "Run focused study sessions linked to your modules and track total time studied this month, year, and all time.",
+    accent: "amber",
   },
   {
     key: "home",

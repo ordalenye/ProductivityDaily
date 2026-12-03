@@ -14,6 +14,7 @@ import {
   LayoutGrid,
   PlayCircle,
   Settings,
+  Timer,
   X,
 } from "lucide-react";
 import type {
@@ -21,6 +22,7 @@ import type {
   Assessment,
   AttendanceStatus,
   CountdownUnit,
+  FocusSession,
   HomeReminder,
   SyncCalendarResponse,
   TabKey,
@@ -44,22 +46,26 @@ import {
 import { formatShortDate, getRelativeDateISO } from "@/lib/dateUtils";
 import {
   deleteAssessmentInCloud,
+  deleteFocusSessionInCloud,
   deleteHomeReminderInCloud,
   deleteHomeRemindersBatchInCloud,
   loadCloudState,
   saveSessionsBatchToCloud,
   saveUserSettingsToCloud,
   upsertAssessmentInCloud,
+  upsertFocusSessionInCloud,
   upsertHomeReminderInCloud,
   upsertSessionNotesInCloud,
   upsertSessionStatusInCloud,
   wipeAccountTimetableInCloud,
 } from "@/lib/firestoreStore";
+import { formatStudyDuration } from "@/lib/focusUtils";
 import { useAuth } from "@/hooks/useAuth";
 import { usePWA } from "@/hooks/usePWA";
 import { AuthGate } from "./AuthGate";
 import { ModuleHub } from "./ModuleHub";
 import { HomeModule, type HomeReminderDraft } from "./HomeModule";
+import { FocusModule, type FocusSessionDraft } from "./FocusModule";
 import { TodayTab } from "./TodayTab";
 import { CalendarTab } from "./CalendarTab";
 import { AssessmentsTab, type AssessmentDraft } from "./AssessmentsTab";
@@ -72,6 +78,7 @@ function storageKeysForUser(userId: string) {
     sessions: `proddaily_sessions_v2_${userId}`,
     assessments: `proddaily_assessments_v1_${userId}`,
     homeReminders: `proddaily_home_reminders_v1_${userId}`,
+    focusSessions: `proddaily_focus_sessions_v1_${userId}`,
     countdownUnit: `proddaily_assessment_unit_v1_${userId}`,
     lastAssessmentNotified: `proddaily_assessment_notified_v1_${userId}`,
     lastHomeNotified: `proddaily_home_notified_v1_${userId}`,
@@ -114,6 +121,7 @@ export function ProductivityApp() {
   const [sessions, setSessions] = useState<TimetableSession[]>([]);
   const [assessments, setAssessments] = useState<Assessment[]>([]);
   const [homeReminders, setHomeReminders] = useState<HomeReminder[]>([]);
+  const [focusSessions, setFocusSessions] = useState<FocusSession[]>([]);
   const [countdownUnit, setCountdownUnit] =
     useState<CountdownUnit>("days-hours");
   const [icsUrl, setIcsUrl] = useState<string>("");
@@ -136,6 +144,7 @@ export function ProductivityApp() {
   const sessionsRef = useRef<TimetableSession[]>(sessions);
   const assessmentsRef = useRef<Assessment[]>(assessments);
   const homeRemindersRef = useRef<HomeReminder[]>(homeReminders);
+  const focusSessionsRef = useRef<FocusSession[]>(focusSessions);
   const toastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -149,6 +158,10 @@ export function ProductivityApp() {
   useEffect(() => {
     homeRemindersRef.current = homeReminders;
   }, [homeReminders]);
+
+  useEffect(() => {
+    focusSessionsRef.current = focusSessions;
+  }, [focusSessions]);
 
   const showToast = useCallback(
     (variant: "success" | "error", title: string, subtitle?: string) => {
@@ -240,6 +253,20 @@ export function ProductivityApp() {
         homeRemindersRef.current = [];
       }
 
+      const storedFocusSessions = window.localStorage.getItem(
+        keys.focusSessions
+      );
+      if (storedFocusSessions) {
+        const parsedFocus = JSON.parse(storedFocusSessions) as FocusSession[];
+        if (Array.isArray(parsedFocus)) {
+          setFocusSessions(parsedFocus);
+          focusSessionsRef.current = parsedFocus;
+        }
+      } else {
+        setFocusSessions([]);
+        focusSessionsRef.current = [];
+      }
+
       const storedUnit = window.localStorage.getItem(
         keys.countdownUnit
       ) as CountdownUnit | null;
@@ -256,6 +283,8 @@ export function ProductivityApp() {
       assessmentsRef.current = [];
       setHomeReminders([]);
       homeRemindersRef.current = [];
+      setFocusSessions([]);
+      focusSessionsRef.current = [];
       setIcsUrl("");
       setLastSyncedAt(null);
     } finally {
@@ -298,6 +327,8 @@ export function ProductivityApp() {
         assessmentsRef.current = cloud.assessments;
         setHomeReminders(cloud.homeReminders);
         homeRemindersRef.current = cloud.homeReminders;
+        setFocusSessions(cloud.focusSessions);
+        focusSessionsRef.current = cloud.focusSessions;
       })
       .catch((err: unknown) => {
         if (!cancelled) {
@@ -347,6 +378,19 @@ export function ProductivityApp() {
       // Ignore storage quota issues
     }
   }, [homeReminders, userId, hydratedUserId]);
+
+  useEffect(() => {
+    if (!userId || hydratedUserId !== userId) return;
+    const keys = storageKeysForUser(userId);
+    try {
+      window.localStorage.setItem(
+        keys.focusSessions,
+        JSON.stringify(focusSessions)
+      );
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [focusSessions, userId, hydratedUserId]);
 
   // Trigger a once-per-day local notification when assessments are in their reminder window
   useEffect(() => {
@@ -1135,6 +1179,77 @@ export function ProductivityApp() {
     );
   };
 
+  const handleLogFocusSession = (draft: FocusSessionDraft) => {
+    const nowIso = new Date().toISOString();
+    const newSession: FocusSession = {
+      id: `focus-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      date: draft.date,
+      durationSeconds: Math.max(1, Math.round(draft.durationSeconds)),
+      mode: draft.mode,
+      label: draft.label,
+      moduleCode: draft.moduleCode,
+      assessmentId: draft.assessmentId,
+      startedAt: draft.startedAt,
+      completedAt: draft.completedAt,
+      createdAt: nowIso,
+    };
+
+    setFocusSessions((prev) =>
+      [newSession, ...prev].sort((a, b) =>
+        (b.completedAt || b.date).localeCompare(a.completedAt || a.date)
+      )
+    );
+
+    upsertFocusSessionInCloud(userId, newSession)
+      .then((saved) => {
+        if (saved) {
+          setCloudStatus("connected");
+          setCloudError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        setCloudStatus("error");
+        setCloudError(err instanceof Error ? err.message : String(err));
+      });
+
+    const durationLabel = formatStudyDuration(newSession.durationSeconds);
+    const contextParts = [newSession.moduleCode, newSession.label].filter(
+      Boolean
+    );
+    showToast(
+      "success",
+      `Logged ${durationLabel} Study`,
+      contextParts.length > 0
+        ? contextParts.join(" · ")
+        : "Added to your monthly, yearly & all-time totals"
+    );
+  };
+
+  const handleDeleteFocusSession = (id: string) => {
+    const target = focusSessionsRef.current.find((s) => s.id === id);
+    setFocusSessions((prev) => prev.filter((s) => s.id !== id));
+
+    deleteFocusSessionInCloud(userId, id)
+      .then((saved) => {
+        if (saved) {
+          setCloudStatus("connected");
+          setCloudError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        setCloudStatus("error");
+        setCloudError(err instanceof Error ? err.message : String(err));
+      });
+
+    if (target) {
+      showToast(
+        "success",
+        "Study Session Removed",
+        `${formatStudyDuration(target.durationSeconds)} removed from totals`
+      );
+    }
+  };
+
   const handleOpenModule = (
     moduleKey: ActiveWorkspaceModule,
     uniTab?: TabKey
@@ -1181,7 +1296,11 @@ export function ProductivityApp() {
       <div
         aria-hidden="true"
         className={`pointer-events-none fixed inset-x-0 top-0 mx-auto h-40 max-w-md bg-gradient-to-b to-transparent ${
-          activeModule === "home" ? "from-emerald-500/10" : "from-indigo-500/10"
+          activeModule === "home"
+            ? "from-emerald-500/10"
+            : activeModule === "focus"
+              ? "from-amber-500/10"
+              : "from-indigo-500/10"
         }`}
       />
 
@@ -1249,13 +1368,20 @@ export function ProductivityApp() {
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
                 activeModule === "university"
                   ? "border-indigo-400/30 bg-indigo-500/15 text-indigo-200"
-                  : "border-emerald-400/30 bg-emerald-500/15 text-emerald-200"
+                  : activeModule === "focus"
+                    ? "border-amber-400/30 bg-amber-500/15 text-amber-200"
+                    : "border-emerald-400/30 bg-emerald-500/15 text-emerald-200"
               }`}
             >
               {activeModule === "university" ? (
                 <>
                   <GraduationCap className="h-3.5 w-3.5" />
                   University
+                </>
+              ) : activeModule === "focus" ? (
+                <>
+                  <Timer className="h-3.5 w-3.5" />
+                  Study &amp; Focus
                 </>
               ) : (
                 <>
@@ -1294,9 +1420,21 @@ export function ProductivityApp() {
             sessions={sessions}
             assessments={assessments}
             homeReminders={homeReminders}
+            focusSessions={focusSessions}
             cloudStatus={cloudStatus}
             onOpenModule={handleOpenModule}
             onSignOut={auth.signOut}
+          />
+        )}
+
+        {/* Study & Focus Module */}
+        {activeModule === "focus" && (
+          <FocusModule
+            focusSessions={focusSessions}
+            timetableSessions={sessions}
+            assessments={assessments}
+            onLogSession={handleLogFocusSession}
+            onDeleteSession={handleDeleteFocusSession}
           />
         )}
 

@@ -7,7 +7,7 @@ export type AttendanceStatus =
   | "caught_up"
   | "binned";
 
-export type AppModuleKey = "hub" | "university" | "home";
+export type AppModuleKey = "hub" | "university" | "home" | "focus";
 
 export type TabKey =
   | "today"
@@ -20,6 +20,26 @@ export type TabKey =
 export type CountdownUnit = "days-hours" | "hours" | "minutes" | "seconds";
 
 export type ReminderPriority = "low" | "normal" | "high";
+
+export type FocusTimerMode = "pomodoro" | "stopwatch" | "manual";
+
+export interface FocusSession {
+  id: string;
+  /** Local YYYY-MM-DD date when the session was studied/logged */
+  date: string;
+  /** Total studied duration in whole seconds */
+  durationSeconds: number;
+  mode: FocusTimerMode;
+  /** Optional topic or task label */
+  label?: string;
+  /** Optional linked University module code (e.g. CS101) */
+  moduleCode?: string;
+  /** Optional linked Assessment ID */
+  assessmentId?: string;
+  startedAt: string;
+  completedAt: string;
+  createdAt: string;
+}
 
 export interface HomeReminder {
   id: string;

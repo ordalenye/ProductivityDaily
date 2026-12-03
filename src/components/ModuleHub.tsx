@@ -11,9 +11,11 @@ import {
   LogOut,
   Plus,
   Settings,
+  Timer,
 } from "lucide-react";
 import type {
   Assessment,
+  FocusSession,
   HomeReminder,
   TabKey,
   TimetableSession,
@@ -22,6 +24,7 @@ import { APP_MODULES, type ActiveWorkspaceModule } from "@/lib/modules";
 import { formatLongDate, getRelativeDateISO } from "@/lib/dateUtils";
 import { isAssessmentInNotifyWindow } from "@/lib/assessmentUtils";
 import { getReminderBucket } from "@/lib/homeReminderUtils";
+import { formatStudyDuration, getFocusTotals } from "@/lib/focusUtils";
 
 interface ModuleHubProps {
   account: {
@@ -32,6 +35,7 @@ interface ModuleHubProps {
   sessions: TimetableSession[];
   assessments: Assessment[];
   homeReminders: HomeReminder[];
+  focusSessions: FocusSession[];
   cloudStatus: "connecting" | "connected" | "local" | "error";
   onOpenModule: (moduleKey: ActiveWorkspaceModule, uniTab?: TabKey) => void;
   onSignOut: () => Promise<void>;
@@ -49,6 +53,7 @@ export function ModuleHub({
   sessions,
   assessments,
   homeReminders,
+  focusSessions,
   cloudStatus,
   onOpenModule,
   onSignOut,
@@ -74,6 +79,9 @@ export function ModuleHub({
     (r) => getReminderBucket(r, todayIso) === "today"
   ).length;
   const homeDueCount = overdueRemindersCount + dueTodayRemindersCount;
+
+  // Focus live metrics
+  const focusTotals = getFocusTotals(focusSessions, todayIso);
 
   return (
     <div className="space-y-6 pb-8">
@@ -114,7 +122,7 @@ export function ModuleHub({
       </header>
 
       {/* At-a-Glance Pulse Strip */}
-      <section className="grid grid-cols-3 gap-2">
+      <section className="grid grid-cols-2 gap-2">
         <button
           type="button"
           onClick={() => onOpenModule("university", "today")}
@@ -146,6 +154,20 @@ export function ModuleHub({
             {dueAssessmentsCount > 0
               ? `${dueAssessmentsCount} due soon`
               : "Assessments"}
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onOpenModule("focus")}
+          className="rounded-2xl border border-white/10 bg-zinc-900/80 p-3 text-left transition active:scale-[0.98] hover:border-amber-400/30 hover:bg-zinc-900"
+        >
+          <Timer className="h-4 w-4 text-amber-400" />
+          <p className="mt-2 text-lg font-bold leading-none text-zinc-50 tabular-nums">
+            {formatStudyDuration(focusTotals.monthSeconds)}
+          </p>
+          <p className="mt-1 text-[11px] font-medium text-zinc-400">
+            Studied this month
           </p>
         </button>
 
@@ -187,16 +209,29 @@ export function ModuleHub({
         <div className="space-y-3">
           {APP_MODULES.map((mod) => {
             const isUniversity = mod.key === "university";
-            const Icon = isUniversity ? GraduationCap : Home;
-            const badgeCount = isUniversity ? uniUrgentCount : homeDueCount;
+            const isFocus = mod.key === "focus";
+            const Icon = isUniversity
+              ? GraduationCap
+              : isFocus
+                ? Timer
+                : Home;
+            const badgeCount = isUniversity
+              ? uniUrgentCount
+              : isFocus
+                ? 0
+                : homeDueCount;
 
             const cardBorder = isUniversity
               ? "border-indigo-400/25 hover:border-indigo-400/45 bg-gradient-to-br from-indigo-500/[0.11] via-zinc-900/95 to-zinc-900/95"
-              : "border-emerald-400/25 hover:border-emerald-400/45 bg-gradient-to-br from-emerald-500/[0.11] via-zinc-900/95 to-zinc-900/95";
+              : isFocus
+                ? "border-amber-400/25 hover:border-amber-400/45 bg-gradient-to-br from-amber-500/[0.11] via-zinc-900/95 to-zinc-900/95"
+                : "border-emerald-400/25 hover:border-emerald-400/45 bg-gradient-to-br from-emerald-500/[0.11] via-zinc-900/95 to-zinc-900/95";
 
             const iconBox = isUniversity
               ? "border-indigo-400/30 bg-indigo-500/20 text-indigo-300"
-              : "border-emerald-400/30 bg-emerald-500/20 text-emerald-300";
+              : isFocus
+                ? "border-amber-400/30 bg-amber-500/20 text-amber-300"
+                : "border-emerald-400/30 bg-emerald-500/20 text-emerald-300";
 
             return (
               <button
@@ -259,6 +294,20 @@ export function ModuleHub({
                           {missedCount} catch-up
                         </span>
                       )}
+                    </>
+                  ) : isFocus ? (
+                    <>
+                      <span className="rounded-lg border border-amber-400/30 bg-amber-500/15 px-2 py-1 text-[11px] font-medium text-amber-200 tabular-nums">
+                        {formatStudyDuration(focusTotals.monthSeconds)} this
+                        month
+                      </span>
+                      <span className="rounded-lg border border-white/10 bg-zinc-950/70 px-2 py-1 text-[11px] font-medium text-zinc-300 tabular-nums">
+                        {formatStudyDuration(focusTotals.yearSeconds)} this year
+                      </span>
+                      <span className="rounded-lg border border-white/10 bg-zinc-950/70 px-2 py-1 text-[11px] font-medium text-zinc-300 tabular-nums">
+                        {formatStudyDuration(focusTotals.allTimeSeconds)} all
+                        time
+                      </span>
                     </>
                   ) : (
                     <>

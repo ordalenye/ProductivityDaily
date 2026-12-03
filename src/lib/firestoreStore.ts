@@ -12,6 +12,8 @@ import { normalizeAttendanceStatus } from "@/lib/mergeSessions";
 import type {
   Assessment,
   AttendanceStatus,
+  FocusSession,
+  FocusTimerMode,
   HomeReminder,
   ReminderPriority,
   StoredPushSubscription,
@@ -61,6 +63,19 @@ function getHomeRemindersCollectionRef(userId: string) {
   return collection(db, "users", userId, "homeReminders");
 }
 
+function getFocusSessionsCollectionRef(userId: string) {
+  const db = getFirestoreDb();
+  if (!db || !userId) return null;
+  return collection(db, "users", userId, "focusSessions");
+}
+
+function normalizeFocusMode(value: unknown): FocusTimerMode {
+  if (value === "pomodoro" || value === "stopwatch" || value === "manual") {
+    return value;
+  }
+  return "pomodoro";
+}
+
 function normalizeReminderPriority(value: unknown): ReminderPriority {
   if (value === "high" || value === "low" || value === "normal") return value;
   return "normal";
@@ -72,11 +87,12 @@ export interface LoadedCloudState {
   sessions: TimetableSession[];
   assessments: Assessment[];
   homeReminders: HomeReminder[];
+  focusSessions: FocusSession[];
 }
 
 /**
  * Loads the authenticated user's saved settings (.ics URL, push subscription),
- * stored sessions, assessments, and home reminders from `users/{userId}` in Firestore.
+ * stored sessions, assessments, home reminders, and focus sessions from `users/{userId}` in Firestore.
  */
 export async function loadCloudState(userId: string): Promise<LoadedCloudState> {
   if (!isFirebaseConfigured() || !userId) {
@@ -86,6 +102,7 @@ export async function loadCloudState(userId: string): Promise<LoadedCloudState> 
       sessions: [],
       assessments: [],
       homeReminders: [],
+      focusSessions: [],
     };
   }
 
@@ -93,23 +110,37 @@ export async function loadCloudState(userId: string): Promise<LoadedCloudState> 
   const sessionsRef = getSessionsCollectionRef(userId);
   const assessmentsRef = getAssessmentsCollectionRef(userId);
   const homeRemindersRef = getHomeRemindersCollectionRef(userId);
-  if (!userRef || !sessionsRef || !assessmentsRef || !homeRemindersRef) {
+  const focusSessionsRef = getFocusSessionsCollectionRef(userId);
+  if (
+    !userRef ||
+    !sessionsRef ||
+    !assessmentsRef ||
+    !homeRemindersRef ||
+    !focusSessionsRef
+  ) {
     return {
       connected: false,
       settings: null,
       sessions: [],
       assessments: [],
       homeReminders: [],
+      focusSessions: [],
     };
   }
 
-  const [userSnap, sessionsSnap, assessmentsSnap, homeRemindersSnap] =
-    await Promise.all([
-      getDoc(userRef),
-      getDocs(sessionsRef),
-      getDocs(assessmentsRef),
-      getDocs(homeRemindersRef),
-    ]);
+  const [
+    userSnap,
+    sessionsSnap,
+    assessmentsSnap,
+    homeRemindersSnap,
+    focusSessionsSnap,
+  ] = await Promise.all([
+    getDoc(userRef),
+    getDocs(sessionsRef),
+    getDocs(assessmentsRef),
+    getDocs(homeRemindersRef),
+    getDocs(focusSessionsRef),
+  ]);
 
   const settings = userSnap.exists()
     ? (userSnap.data() as Partial<UserSettingsDoc>)
@@ -213,7 +244,39 @@ export async function loadCloudState(userId: string): Promise<LoadedCloudState> 
     });
   });
 
-  return { connected: true, settings, sessions, assessments, homeReminders };
+  const focusSessions: FocusSession[] = [];
+  focusSessionsSnap.forEach((docSnap) => {
+    const data = docSnap.data() as Partial<FocusSession>;
+    if (!data.id || !data.date || typeof data.durationSeconds !== "number") {
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    focusSessions.push({
+      id: data.id,
+      date: data.date,
+      durationSeconds: Math.max(0, Math.round(data.durationSeconds)),
+      mode: normalizeFocusMode(data.mode),
+      label: data.label ?? "",
+      moduleCode: data.moduleCode ?? "",
+      assessmentId: data.assessmentId || undefined,
+      startedAt: data.startedAt ?? data.createdAt ?? nowIso,
+      completedAt: data.completedAt ?? data.createdAt ?? nowIso,
+      createdAt: data.createdAt ?? nowIso,
+    });
+  });
+
+  focusSessions.sort((a, b) =>
+    (b.completedAt || b.date).localeCompare(a.completedAt || a.date)
+  );
+
+  return {
+    connected: true,
+    settings,
+    sessions,
+    assessments,
+    homeReminders,
+    focusSessions,
+  };
 }
 
 /**
@@ -547,5 +610,56 @@ export async function deleteHomeRemindersBatchInCloud(
     await batch.commit();
   }
 
+  return true;
+}
+
+/**
+ * Creates or updates a single focus study session under `users/{userId}/focusSessions`.
+ */
+export async function upsertFocusSessionInCloud(
+  userId: string,
+  session: FocusSession
+): Promise<boolean> {
+  const db = getFirestoreDb();
+  if (!db || !userId) return false;
+
+  const ref = doc(
+    db,
+    "users",
+    userId,
+    "focusSessions",
+    toFirestoreDocId(session.id)
+  );
+
+  await setDoc(
+    ref,
+    stripUndefined({
+      ...session,
+      updatedAt: new Date().toISOString(),
+    }),
+    { merge: true }
+  );
+  return true;
+}
+
+/**
+ * Deletes a single focus study session from `users/{userId}/focusSessions`.
+ */
+export async function deleteFocusSessionInCloud(
+  userId: string,
+  sessionId: string
+): Promise<boolean> {
+  const db = getFirestoreDb();
+  if (!db || !userId) return false;
+
+  const ref = doc(
+    db,
+    "users",
+    userId,
+    "focusSessions",
+    toFirestoreDocId(sessionId)
+  );
+
+  await deleteDoc(ref);
   return true;
 }
