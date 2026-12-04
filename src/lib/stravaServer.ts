@@ -374,11 +374,12 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
 }
 
 /**
- * Fetches recent activities (default last 60 days) from Strava and persists them to Firestore.
+ * Fetches activities from Strava and persists them to Firestore.
+ * When `fullBackfill` is true, paginates through the athlete's full history (up to 2,000 activities).
  */
 export async function syncStravaActivitiesForUser(
   userId: string,
-  daysBack = 60
+  options: { fullBackfill?: boolean; daysBack?: number; maxPages?: number } = {}
 ): Promise<{ activities: StravaActivity[]; lastSyncedAt: string }> {
   const db = await loadAdminFirestore();
   if (!db) {
@@ -390,50 +391,110 @@ export async function syncStravaActivitiesForUser(
     throw new Error("Strava account is not connected.");
   }
 
-  const afterUnix = Math.floor(Date.now() / 1000) - daysBack * 24 * 60 * 60;
-  const res = await fetch(
-    `${STRAVA_API_BASE}/athlete/activities?after=${afterUnix}&per_page=100`,
-    {
-      headers: { Authorization: `Bearer ${accessToken}` },
-      cache: "no-store",
-    }
-  );
+  const fullBackfill = Boolean(options.fullBackfill);
+  const daysBack = options.daysBack ?? 60;
+  const maxPages = fullBackfill ? (options.maxPages ?? 10) : 1;
+  const perPage = fullBackfill ? 200 : 100;
+  const afterUnix = fullBackfill
+    ? null
+    : Math.floor(Date.now() / 1000) - daysBack * 24 * 60 * 60;
 
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(`Strava activities fetch failed (${res.status}): ${text}`);
+  const allRaw: RawStravaApiActivity[] = [];
+
+  for (let page = 1; page <= maxPages; page++) {
+    const query = new URLSearchParams({
+      per_page: String(perPage),
+      page: String(page),
+    });
+    if (afterUnix !== null) {
+      query.set("after", String(afterUnix));
+    }
+
+    const res = await fetch(
+      `${STRAVA_API_BASE}/athlete/activities?${query.toString()}`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        cache: "no-store",
+      }
+    );
+
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new Error(`Strava activities fetch failed (${res.status}): ${text}`);
+    }
+
+    const pageItems = (await res.json()) as RawStravaApiActivity[];
+    if (!Array.isArray(pageItems) || pageItems.length === 0) {
+      break;
+    }
+
+    allRaw.push(...pageItems);
+
+    if (pageItems.length < perPage) {
+      break;
+    }
   }
 
-  const rawList = (await res.json()) as RawStravaApiActivity[];
-  const activities = (Array.isArray(rawList) ? rawList : [])
-    .map(mapStravaApiActivity)
-    .sort((a, b) => b.startDateIso.localeCompare(a.startDateIso));
-
+  const fetchedActivities = allRaw.map(mapStravaApiActivity);
   const nowIso = new Date().toISOString();
-  const colRef = db.collection("users").doc(userId).collection("fitnessActivities");
+  const colRef = db
+    .collection("users")
+    .doc(userId)
+    .collection("fitnessActivities");
 
   // Remove any leftover demo activities once real Strava data syncs
   const existingSnap = await colRef.get();
   const demoDocIds: string[] = [];
+  const mergedById = new Map<string, StravaActivity>();
+
   existingSnap.forEach((docSnap) => {
     const d = docSnap.data() as Partial<StravaActivity>;
     if (d.source === "demo") {
       demoDocIds.push(docSnap.id);
+    } else if (d.id && d.name && d.date) {
+      mergedById.set(d.id, d as StravaActivity);
     }
   });
 
-  const batch = db.batch();
-  for (const demoId of demoDocIds) {
-    batch.delete(colRef.doc(demoId));
+  for (const act of fetchedActivities) {
+    mergedById.set(act.id, act);
   }
-  for (const act of activities) {
-    batch.set(
-      colRef.doc(toFirestoreDocId(act.id)),
-      stripUndefined({ ...act, updatedAt: nowIso }),
-      { merge: true }
-    );
+
+  const ops: Array<
+    | { kind: "delete"; docId: string }
+    | { kind: "set"; activity: StravaActivity }
+  > = [
+    ...demoDocIds.map((docId) => ({ kind: "delete" as const, docId })),
+    ...fetchedActivities.map((activity) => ({
+      kind: "set" as const,
+      activity,
+    })),
+  ];
+
+  // Chunk Firestore writes to stay under the 500 ops/batch limit
+  const CHUNK_SIZE = 450;
+  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    const chunk = ops.slice(i, i + CHUNK_SIZE);
+    const batch = db.batch();
+    for (const op of chunk) {
+      if (op.kind === "delete") {
+        batch.delete(colRef.doc(op.docId));
+      } else {
+        batch.set(
+          colRef.doc(toFirestoreDocId(op.activity.id)),
+          stripUndefined({ ...op.activity, updatedAt: nowIso }),
+          { merge: true }
+        );
+      }
+    }
+    await batch.commit();
   }
-  await batch.commit();
+
+  const activities = Array.from(mergedById.values()).sort((a, b) =>
+    (b.startDateIso || `${b.date}T${b.startTime}`).localeCompare(
+      a.startDateIso || `${a.date}T${a.startTime}`
+    )
+  );
 
   const lastSyncedAt = nowIso;
   await db

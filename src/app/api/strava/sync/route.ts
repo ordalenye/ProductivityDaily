@@ -21,12 +21,22 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  let fullBackfill = false;
+  try {
+    const body = (await request.json()) as { fullBackfill?: boolean };
+    fullBackfill = Boolean(body?.fullBackfill);
+  } catch {
+    // Empty or non-JSON body defaults to normal recent sync
+  }
+
   try {
     const { activities, lastSyncedAt } = await syncStravaActivitiesForUser(
-      userId
+      userId,
+      { fullBackfill }
     );
     return NextResponse.json({
       ok: true,
+      fullBackfill,
       syncedCount: activities.length,
       lastSyncedAt,
       activities,

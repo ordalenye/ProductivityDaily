@@ -48,7 +48,7 @@ interface FitnessModuleProps {
   syncing: boolean;
   connecting: boolean;
   onConnectStrava: () => Promise<void>;
-  onSyncStrava: () => Promise<void>;
+  onSyncStrava: (options?: { fullBackfill?: boolean }) => Promise<void>;
   onDisconnectStrava: () => Promise<void>;
   onSaveGoals: (next: FitnessGoals) => void;
   onLoadDemoActivities: () => void;
@@ -94,6 +94,7 @@ export function FitnessModule({
 }: FitnessModuleProps) {
   const todayIso = getRelativeDateISO(0);
   const [sportFilter, setSportFilter] = useState<SportFilter>("all");
+  const [visibleCount, setVisibleCount] = useState<number>(25);
   const [editingGoals, setEditingGoals] = useState(false);
   const [draftGoals, setDraftGoals] = useState<FitnessGoals>(goals);
   const [showSetupHelp, setShowSetupHelp] = useState(false);
@@ -217,7 +218,7 @@ export function FitnessModule({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => onSyncStrava()}
+                  onClick={() => onSyncStrava({ fullBackfill: false })}
                   disabled={syncing}
                   className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-orange-500 px-3 text-xs font-semibold text-white shadow-sm shadow-orange-500/25 transition active:scale-95 hover:bg-orange-400 disabled:opacity-60"
                 >
@@ -236,6 +237,20 @@ export function FitnessModule({
                   <Unlink className="h-4 w-4" />
                 </button>
               </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2.5">
+              <p className="text-[11px] text-zinc-400">
+                Missing older workouts? Pull your full Strava history.
+              </p>
+              <button
+                type="button"
+                onClick={() => onSyncStrava({ fullBackfill: true })}
+                disabled={syncing}
+                className="shrink-0 rounded-lg border border-orange-400/30 bg-orange-500/10 px-2.5 py-1 text-[11px] font-semibold text-orange-200 transition active:scale-95 hover:bg-orange-500/20 disabled:opacity-60"
+              >
+                {syncing ? "Backfilling..." : "Backfill All"}
+              </button>
             </div>
           </div>
         ) : (
@@ -705,7 +720,7 @@ export function FitnessModule({
           </div>
         ) : (
           <div className="space-y-2.5">
-            {filteredActivities.slice(0, 25).map((act) => {
+            {filteredActivities.slice(0, visibleCount).map((act) => {
               const cat = classifySport(act.sportType);
               const distLabel = formatDistanceKm(act.distanceMeters);
               const paceLabel =
@@ -770,6 +785,15 @@ export function FitnessModule({
                 </article>
               );
             })}
+            {filteredActivities.length > visibleCount && (
+              <button
+                type="button"
+                onClick={() => setVisibleCount((prev) => prev + 30)}
+                className="w-full rounded-xl border border-white/10 bg-zinc-900/80 py-2.5 text-xs font-semibold text-zinc-300 transition active:scale-[0.99] hover:border-orange-400/30 hover:text-zinc-100"
+              >
+                Show more ({filteredActivities.length - visibleCount} remaining)
+              </button>
+            )}
           </div>
         )}
       </section>

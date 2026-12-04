@@ -1476,7 +1476,8 @@ export function ProductivityApp() {
     }
   };
 
-  const handleSyncStrava = async () => {
+  const handleSyncStrava = async (options?: { fullBackfill?: boolean }) => {
+    const fullBackfill = Boolean(options?.fullBackfill);
     setStravaSyncing(true);
     try {
       const idToken = await auth.getIdToken();
@@ -1486,7 +1487,11 @@ export function ProductivityApp() {
       }
       const res = await fetch("/api/strava/sync", {
         method: "POST",
-        headers: { Authorization: `Bearer ${idToken}` },
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ fullBackfill }),
       });
       const rawText = await res.text();
       let data: {
@@ -1522,8 +1527,10 @@ export function ProductivityApp() {
       );
       showToast(
         "success",
-        `Synced ${data.syncedCount ?? data.activities.length} workouts`,
-        "Updated from Strava"
+        fullBackfill
+          ? `Backfilled ${data.syncedCount ?? data.activities.length} workouts`
+          : `Synced ${data.syncedCount ?? data.activities.length} workouts`,
+        fullBackfill ? "Full Strava history imported" : "Updated from Strava"
       );
     } catch (err) {
       showToast(
