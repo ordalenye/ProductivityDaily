@@ -248,18 +248,23 @@ export interface HeatmapDay {
   count: number;
   level: 0 | 1 | 2 | 3;
   isToday: boolean;
+  isFuture: boolean;
   dayShort: string;
+  monthShort: string;
 }
 
 /**
- * Returns the last 28 days aligned to Monday..Sunday for a clean 4x7 heatmap.
+ * Returns `weeks * 7` days aligned Monday..Sunday ending on the current week.
+ * Default is 4 weeks (28 days); also supports 13 weeks (3M) and 52 weeks (1Y).
  */
 export function getActivityHeatmapDays(
   activities: StravaActivity[],
-  todayIso: string
+  todayIso: string,
+  weeks = 4
 ): HeatmapDay[] {
+  const safeWeeks = Math.max(1, Math.min(53, Math.round(weeks)));
   const currentWeekStart = getWeekStartIso(todayIso);
-  const startIso = shiftIsoDate(currentWeekStart, -21); // 4 full weeks Mon-Sun
+  const startIso = shiftIsoDate(currentWeekStart, -(safeWeeks - 1) * 7);
 
   const byDate = new Map<string, { minutes: number; count: number }>();
   for (const act of activities) {
@@ -271,9 +276,24 @@ export function getActivityHeatmapDays(
   }
 
   const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const monthNames = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+  ];
   const days: HeatmapDay[] = [];
+  const totalDays = safeWeeks * 7;
 
-  for (let i = 0; i < 28; i++) {
+  for (let i = 0; i < totalDays; i++) {
     const iso = shiftIsoDate(startIso, i);
     const entry = byDate.get(iso) ?? { minutes: 0, count: 0 };
     const level: 0 | 1 | 2 | 3 =
@@ -291,7 +311,9 @@ export function getActivityHeatmapDays(
       count: entry.count,
       level,
       isToday: iso === todayIso,
+      isFuture: iso > todayIso,
       dayShort: dayNames[d.getDay()] ?? "",
+      monthShort: monthNames[d.getMonth()] ?? "",
     });
   }
 

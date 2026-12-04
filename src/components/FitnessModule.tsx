@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Bike,
@@ -57,6 +57,16 @@ interface FitnessModuleProps {
 }
 
 type SportFilter = "all" | SportCategory;
+type HeatmapRange = "4w" | "3m" | "1y";
+
+const HEATMAP_RANGE_CONFIG: Record<
+  HeatmapRange,
+  { label: string; title: string; weeks: number }
+> = {
+  "4w": { label: "4W", title: "Last 4 Weeks", weeks: 4 },
+  "3m": { label: "3M", title: "Last 3 Months", weeks: 13 },
+  "1y": { label: "1Y", title: "Last Year", weeks: 52 },
+};
 
 function SportIcon({
   category,
@@ -97,9 +107,11 @@ export function FitnessModule({
   const todayIso = getRelativeDateISO(0);
   const [sportFilter, setSportFilter] = useState<SportFilter>("all");
   const [visibleCount, setVisibleCount] = useState<number>(25);
+  const [heatmapRange, setHeatmapRange] = useState<HeatmapRange>("4w");
   const [selectedHeatmapDate, setSelectedHeatmapDate] = useState<string | null>(
     null
   );
+  const heatmapScrollRef = useRef<HTMLDivElement | null>(null);
   const [editingGoals, setEditingGoals] = useState(false);
   const [confirmDisconnectOpen, setConfirmDisconnectOpen] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
@@ -122,10 +134,49 @@ export function FitnessModule({
     [activities, goals.weeklyWorkoutsTarget, todayIso]
   );
 
+  const heatmapWeeksCount = HEATMAP_RANGE_CONFIG[heatmapRange].weeks;
+
   const heatmapDays = useMemo(
-    () => getActivityHeatmapDays(activities, todayIso),
-    [activities, todayIso]
+    () => getActivityHeatmapDays(activities, todayIso, heatmapWeeksCount),
+    [activities, todayIso, heatmapWeeksCount]
   );
+
+  // Group into week columns (7 days each, Mon..Sun) for 3M / 1Y contribution grid
+  const heatmapWeekColumns = useMemo(() => {
+    const cols: Array<{
+      days: typeof heatmapDays;
+      monthLabel: string;
+    }> = [];
+    let lastMonth = "";
+    for (let i = 0; i < heatmapDays.length; i += 7) {
+      const slice = heatmapDays.slice(i, i + 7);
+      const firstMonth = slice[0]?.monthShort ?? "";
+      const monthLabel = firstMonth !== lastMonth ? firstMonth : "";
+      lastMonth = firstMonth;
+      cols.push({ days: slice, monthLabel });
+    }
+    return cols;
+  }, [heatmapDays]);
+
+  const heatmapTotals = useMemo(() => {
+    let activeDays = 0;
+    let totalMinutes = 0;
+    for (const d of heatmapDays) {
+      if (d.count > 0) {
+        activeDays += 1;
+        totalMinutes += d.minutes;
+      }
+    }
+    return { activeDays, totalMinutes };
+  }, [heatmapDays]);
+
+  // Auto-scroll 1Y / 3M heatmap to the most recent weeks on the right
+  useEffect(() => {
+    if (heatmapRange !== "4w" && heatmapScrollRef.current) {
+      heatmapScrollRef.current.scrollLeft =
+        heatmapScrollRef.current.scrollWidth;
+    }
+  }, [heatmapRange]);
 
   const selectedDayActivities = useMemo(() => {
     if (!selectedHeatmapDate) return [];
@@ -562,13 +613,164 @@ export function FitnessModule({
         </div>
       </section>
 
-      {/* 28-Day Activity Heatmap */}
+      {/* Activity Heatmap (4W / 3M / 1Y) */}
       <section className="rounded-2xl border border-white/10 bg-zinc-900/80 p-4 space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-            Last 4 Weeks
-          </h2>
-          <div className="flex items-center gap-1 text-[10px] text-zinc-500">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+              {HEATMAP_RANGE_CONFIG[heatmapRange].title}
+            </h2>
+            <p className="mt-0.5 text-[11px] text-zinc-500 tabular-nums">
+              {heatmapTotals.activeDays} active day
+              {heatmapTotals.activeDays === 1 ? "" : "s"} ·{" "}
+              {formatWorkoutDuration(heatmapTotals.totalMinutes * 60)} total
+            </p>
+          </div>
+
+          {/* Range Switcher */}
+          <div className="inline-flex rounded-xl border border-white/10 bg-zinc-950/80 p-0.5">
+            {(["4w", "3m", "1y"] as HeatmapRange[]).map((rangeKey) => {
+              const active = heatmapRange === rangeKey;
+              return (
+                <button
+                  key={rangeKey}
+                  type="button"
+                  onClick={() => setHeatmapRange(rangeKey)}
+                  className={`rounded-lg px-2.5 py-1 text-[10px] font-semibold transition ${
+                    active
+                      ? "bg-orange-500 text-white shadow-sm"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  {HEATMAP_RANGE_CONFIG[rangeKey].label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {heatmapRange === "4w" ? (
+          <div className="grid grid-cols-7 gap-1.5 text-center">
+            {["M", "T", "W", "T", "F", "S", "S"].map((d, idx) => (
+              <span
+                key={idx}
+                className="text-[10px] font-medium text-zinc-500"
+              >
+                {d}
+              </span>
+            ))}
+            {heatmapDays.map((day) => {
+              const isSelected = selectedHeatmapDate === day.date;
+              const bg =
+                day.level === 0
+                  ? "bg-zinc-800/80 hover:bg-zinc-700/80"
+                  : day.level === 1
+                    ? "bg-orange-500/35 border border-orange-400/25 hover:bg-orange-500/45"
+                    : day.level === 2
+                      ? "bg-orange-500/70 border border-orange-400/40 hover:bg-orange-500/80"
+                      : "bg-orange-400 border border-orange-300/60 hover:bg-orange-300";
+              return (
+                <button
+                  key={day.date}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() =>
+                    setSelectedHeatmapDate((prev) =>
+                      prev === day.date ? null : day.date
+                    )
+                  }
+                  title={`${formatShortDate(day.date)}: ${
+                    day.count > 0
+                      ? `${day.count} workout${day.count === 1 ? "" : "s"} (${day.minutes}m)`
+                      : "Rest day"
+                  }`}
+                  className={`flex h-7 items-center justify-center rounded-lg text-[10px] font-semibold tabular-nums transition active:scale-95 ${bg} ${
+                    isSelected
+                      ? "ring-2 ring-orange-300 ring-offset-1 ring-offset-zinc-900"
+                      : day.isToday
+                        ? "ring-2 ring-zinc-100/80 ring-offset-1 ring-offset-zinc-900"
+                        : ""
+                  } ${day.level >= 2 ? "text-zinc-950" : "text-zinc-400"}`}
+                >
+                  {day.count > 0 ? day.minutes : ""}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="flex gap-1.5">
+            {/* Day-of-week row labels */}
+            <div className="flex flex-col justify-between pt-4 pb-0.5 text-[9px] font-medium text-zinc-500">
+              <span>M</span>
+              <span>W</span>
+              <span>F</span>
+              <span>S</span>
+            </div>
+
+            {/* Scrollable week columns */}
+            <div
+              ref={heatmapScrollRef}
+              className="flex-1 overflow-x-auto pb-1"
+            >
+              <div className="inline-flex gap-1">
+                {heatmapWeekColumns.map((col, colIdx) => (
+                  <div
+                    key={col.days[0]?.date ?? colIdx}
+                    className="flex flex-col gap-1"
+                  >
+                    <span className="h-3 text-[9px] font-medium leading-none text-zinc-500">
+                      {col.monthLabel}
+                    </span>
+                    {col.days.map((day) => {
+                      const isSelected = selectedHeatmapDate === day.date;
+                      const cellSize =
+                        heatmapRange === "3m" ? "h-4 w-4" : "h-3 w-3";
+                      const bg = day.isFuture
+                        ? "bg-zinc-900/50 border border-white/[0.04]"
+                        : day.level === 0
+                          ? "bg-zinc-800/85 hover:bg-zinc-700"
+                          : day.level === 1
+                            ? "bg-orange-500/40 hover:bg-orange-500/55"
+                            : day.level === 2
+                              ? "bg-orange-500/75 hover:bg-orange-500/90"
+                              : "bg-orange-400 hover:bg-orange-300";
+                      return (
+                        <button
+                          key={day.date}
+                          type="button"
+                          disabled={day.isFuture}
+                          aria-pressed={isSelected}
+                          onClick={() =>
+                            setSelectedHeatmapDate((prev) =>
+                              prev === day.date ? null : day.date
+                            )
+                          }
+                          title={`${formatShortDate(day.date)}: ${
+                            day.count > 0
+                              ? `${day.count} workout${day.count === 1 ? "" : "s"} (${day.minutes}m)`
+                              : "Rest day"
+                          }`}
+                          className={`${cellSize} rounded-[3px] transition active:scale-90 ${bg} ${
+                            isSelected
+                              ? "ring-2 ring-orange-200 ring-offset-1 ring-offset-zinc-900"
+                              : day.isToday
+                                ? "ring-1 ring-zinc-100"
+                                : ""
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Legend */}
+        <div className="flex items-center justify-between text-[10px] text-zinc-500">
+          <span>Tap any day to inspect workouts</span>
+          <div className="flex items-center gap-1">
             <span>Rest</span>
             <span className="h-2.5 w-2.5 rounded-[3px] bg-zinc-800" />
             <span className="h-2.5 w-2.5 rounded-[3px] bg-orange-500/35" />
@@ -576,54 +778,6 @@ export function FitnessModule({
             <span className="h-2.5 w-2.5 rounded-[3px] bg-orange-400" />
             <span>Hard</span>
           </div>
-        </div>
-
-        <div className="grid grid-cols-7 gap-1.5 text-center">
-          {["M", "T", "W", "T", "F", "S", "S"].map((d, idx) => (
-            <span
-              key={idx}
-              className="text-[10px] font-medium text-zinc-500"
-            >
-              {d}
-            </span>
-          ))}
-          {heatmapDays.map((day) => {
-            const isSelected = selectedHeatmapDate === day.date;
-            const bg =
-              day.level === 0
-                ? "bg-zinc-800/80 hover:bg-zinc-700/80"
-                : day.level === 1
-                  ? "bg-orange-500/35 border border-orange-400/25 hover:bg-orange-500/45"
-                  : day.level === 2
-                    ? "bg-orange-500/70 border border-orange-400/40 hover:bg-orange-500/80"
-                    : "bg-orange-400 border border-orange-300/60 hover:bg-orange-300";
-            return (
-              <button
-                key={day.date}
-                type="button"
-                aria-pressed={isSelected}
-                onClick={() =>
-                  setSelectedHeatmapDate((prev) =>
-                    prev === day.date ? null : day.date
-                  )
-                }
-                title={`${formatShortDate(day.date)}: ${
-                  day.count > 0
-                    ? `${day.count} workout${day.count === 1 ? "" : "s"} (${day.minutes}m)`
-                    : "Rest day"
-                }`}
-                className={`flex h-7 items-center justify-center rounded-lg text-[10px] font-semibold tabular-nums transition active:scale-95 ${bg} ${
-                  isSelected
-                    ? "ring-2 ring-orange-300 ring-offset-1 ring-offset-zinc-900"
-                    : day.isToday
-                      ? "ring-2 ring-zinc-100/80 ring-offset-1 ring-offset-zinc-900"
-                      : ""
-                } ${day.level >= 2 ? "text-zinc-950" : "text-zinc-400"}`}
-              >
-                {day.count > 0 ? day.minutes : ""}
-              </button>
-            );
-          })}
         </div>
 
         {/* Selected Day Breakdown */}
