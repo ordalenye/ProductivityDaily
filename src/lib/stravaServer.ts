@@ -374,6 +374,99 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
 }
 
 /**
+ * Fetches a single page of activities from Strava and upserts them into Firestore.
+ * Designed for fast, timeout-proof client-driven backfills (100 activities per page).
+ */
+export async function syncStravaActivitiesPageForUser(
+  userId: string,
+  options: { page: number; perPage?: number; daysBack?: number }
+): Promise<{
+  fetchedActivities: StravaActivity[];
+  fetchedCount: number;
+  hasMore: boolean;
+  page: number;
+  lastSyncedAt: string;
+}> {
+  const db = await loadAdminFirestore();
+  if (!db) {
+    throw new Error("Firebase Admin is not configured on the server.");
+  }
+
+  const accessToken = await getValidStravaAccessToken(userId);
+  if (!accessToken) {
+    throw new Error("Strava account is not connected.");
+  }
+
+  const page = Math.max(1, Math.round(options.page || 1));
+  const perPage = Math.max(1, Math.min(200, Math.round(options.perPage ?? 100)));
+
+  const query = new URLSearchParams({
+    per_page: String(perPage),
+    page: String(page),
+  });
+  if (typeof options.daysBack === "number" && options.daysBack > 0) {
+    const afterUnix =
+      Math.floor(Date.now() / 1000) - options.daysBack * 24 * 60 * 60;
+    query.set("after", String(afterUnix));
+  }
+
+  const res = await fetch(
+    `${STRAVA_API_BASE}/athlete/activities?${query.toString()}`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      cache: "no-store",
+    }
+  );
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`Strava activities fetch failed (${res.status}): ${text}`);
+  }
+
+  const rawList = (await res.json()) as RawStravaApiActivity[];
+  const fetchedActivities = (Array.isArray(rawList) ? rawList : []).map(
+    mapStravaApiActivity
+  );
+
+  const nowIso = new Date().toISOString();
+  const colRef = db
+    .collection("users")
+    .doc(userId)
+    .collection("fitnessActivities");
+
+  if (fetchedActivities.length > 0) {
+    const batch = db.batch();
+    for (const act of fetchedActivities) {
+      batch.set(
+        colRef.doc(toFirestoreDocId(act.id)),
+        stripUndefined({ ...act, updatedAt: nowIso }),
+        { merge: true }
+      );
+    }
+    await batch.commit();
+  }
+
+  await db
+    .collection("users")
+    .doc(userId)
+    .set(
+      {
+        strava: { lastSyncedAt: nowIso },
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+
+  return {
+    fetchedActivities,
+    fetchedCount: fetchedActivities.length,
+    hasMore: fetchedActivities.length >= perPage,
+    page,
+    lastSyncedAt: nowIso,
+  };
+}
+
+/**
  * Fetches activities from Strava and persists them to Firestore.
  * When `fullBackfill` is true, paginates through the athlete's full history (up to 2,000 activities).
  */

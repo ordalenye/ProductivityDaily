@@ -46,6 +46,7 @@ interface FitnessModuleProps {
   goals: FitnessGoals;
   strava: StravaConnectionPublic | null;
   syncing: boolean;
+  backfillProgress?: string | null;
   connecting: boolean;
   onConnectStrava: () => Promise<void>;
   onSyncStrava: (options?: { fullBackfill?: boolean }) => Promise<void>;
@@ -84,6 +85,7 @@ export function FitnessModule({
   goals,
   strava,
   syncing,
+  backfillProgress = null,
   connecting,
   onConnectStrava,
   onSyncStrava,
@@ -96,6 +98,8 @@ export function FitnessModule({
   const [sportFilter, setSportFilter] = useState<SportFilter>("all");
   const [visibleCount, setVisibleCount] = useState<number>(25);
   const [editingGoals, setEditingGoals] = useState(false);
+  const [confirmDisconnectOpen, setConfirmDisconnectOpen] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
   const [draftGoals, setDraftGoals] = useState<FitnessGoals>(goals);
   const [showSetupHelp, setShowSetupHelp] = useState(false);
 
@@ -229,7 +233,7 @@ export function FitnessModule({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onDisconnectStrava()}
+                  onClick={() => setConfirmDisconnectOpen(true)}
                   aria-label="Disconnect Strava"
                   title="Disconnect Strava"
                   className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-zinc-950/70 text-zinc-400 transition active:scale-95 hover:border-rose-400/35 hover:text-rose-300"
@@ -241,7 +245,8 @@ export function FitnessModule({
 
             <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2.5">
               <p className="text-[11px] text-zinc-400">
-                Missing older workouts? Pull your full Strava history.
+                {backfillProgress ||
+                  "Missing older workouts? Pull your full Strava history."}
               </p>
               <button
                 type="button"
@@ -249,7 +254,7 @@ export function FitnessModule({
                 disabled={syncing}
                 className="shrink-0 rounded-lg border border-orange-400/30 bg-orange-500/10 px-2.5 py-1 text-[11px] font-semibold text-orange-200 transition active:scale-95 hover:bg-orange-500/20 disabled:opacity-60"
               >
-                {syncing ? "Backfilling..." : "Backfill All"}
+                {backfillProgress ? "Backfilling..." : "Backfill All"}
               </button>
             </div>
           </div>
@@ -797,6 +802,65 @@ export function FitnessModule({
           </div>
         )}
       </section>
+
+      {/* Disconnect Strava Confirmation Modal */}
+      {confirmDisconnectOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-4 backdrop-blur-sm sm:items-center"
+          onClick={() => !disconnecting && setConfirmDisconnectOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl border border-rose-400/30 bg-zinc-900 p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-rose-400/30 bg-rose-500/15 text-rose-300">
+                <Unlink className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-base font-semibold text-zinc-50">
+                  Unlink Strava account?
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+                  This will disconnect{" "}
+                  <span className="font-medium text-zinc-200">
+                    {strava?.athleteName || "your Strava account"}
+                  </span>{" "}
+                  and stop syncing new workouts. Already-synced history stays
+                  saved in your dashboard.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={disconnecting}
+                onClick={() => setConfirmDisconnectOpen(false)}
+                className="rounded-xl border border-white/10 bg-zinc-950 py-2.5 text-xs font-semibold text-zinc-300 transition active:scale-95 hover:bg-zinc-800 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={disconnecting}
+                onClick={async () => {
+                  setDisconnecting(true);
+                  try {
+                    await onDisconnectStrava();
+                    setConfirmDisconnectOpen(false);
+                  } finally {
+                    setDisconnecting(false);
+                  }
+                }}
+                className="rounded-xl bg-rose-500 py-2.5 text-xs font-semibold text-white shadow-sm shadow-rose-500/25 transition active:scale-95 hover:bg-rose-400 disabled:opacity-50"
+              >
+                {disconnecting ? "Unlinking..." : "Yes, Unlink"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -145,6 +145,9 @@ export function ProductivityApp() {
   const [stravaConnection, setStravaConnection] =
     useState<StravaConnectionPublic | null>(null);
   const [stravaSyncing, setStravaSyncing] = useState(false);
+  const [stravaBackfillProgress, setStravaBackfillProgress] = useState<
+    string | null
+  >(null);
   const [stravaConnecting, setStravaConnecting] = useState(false);
   const [countdownUnit, setCountdownUnit] =
     useState<CountdownUnit>("days-hours");
@@ -1479,19 +1482,121 @@ export function ProductivityApp() {
   const handleSyncStrava = async (options?: { fullBackfill?: boolean }) => {
     const fullBackfill = Boolean(options?.fullBackfill);
     setStravaSyncing(true);
+    setStravaBackfillProgress(fullBackfill ? "Fetching page 1..." : null);
+
     try {
       const idToken = await auth.getIdToken();
       if (!idToken) {
         showToast("error", "Sign in required", "Could not verify your session.");
         return;
       }
+
+      if (fullBackfill) {
+        const mergedMap = new Map<string, StravaActivity>();
+        for (const existing of fitnessActivitiesRef.current) {
+          if (existing.source !== "demo") {
+            mergedMap.set(existing.id, existing);
+          }
+        }
+
+        let totalFetched = 0;
+        let lastSyncedAt = new Date().toISOString();
+        const MAX_PAGES = 20;
+
+        for (let page = 1; page <= MAX_PAGES; page++) {
+          setStravaBackfillProgress(
+            `Backfilling page ${page} (${mergedMap.size} workouts)...`
+          );
+
+          const res = await fetch("/api/strava/sync", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${idToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ page, perPage: 100 }),
+          });
+
+          const rawText = await res.text();
+          let data: {
+            fetchedActivities?: StravaActivity[];
+            fetchedCount?: number;
+            hasMore?: boolean;
+            lastSyncedAt?: string;
+            error?: string;
+          } = {};
+
+          try {
+            data = JSON.parse(rawText) as typeof data;
+          } catch {
+            showToast(
+              "error",
+              `Backfill Error (${res.status})`,
+              rawText.slice(0, 120) || "Unexpected server response."
+            );
+            return;
+          }
+
+          if (!res.ok) {
+            showToast(
+              "error",
+              "Strava Backfill Failed",
+              data.error || `Server returned status ${res.status}.`
+            );
+            return;
+          }
+
+          const pageItems = Array.isArray(data.fetchedActivities)
+            ? data.fetchedActivities
+            : [];
+          totalFetched += pageItems.length;
+          if (data.lastSyncedAt) lastSyncedAt = data.lastSyncedAt;
+
+          for (const act of pageItems) {
+            mergedMap.set(act.id, act);
+          }
+
+          const sorted = Array.from(mergedMap.values()).sort((a, b) =>
+            (b.startDateIso || `${b.date}T${b.startTime}`).localeCompare(
+              a.startDateIso || `${a.date}T${a.startTime}`
+            )
+          );
+          setFitnessActivities(sorted);
+          fitnessActivitiesRef.current = sorted;
+
+          if (!data.hasMore || pageItems.length === 0) {
+            break;
+          }
+        }
+
+        setStravaConnection((prev) =>
+          prev
+            ? { ...prev, lastSyncedAt }
+            : { connected: true, lastSyncedAt }
+        );
+
+        const allSorted = fitnessActivitiesRef.current;
+        const oldestDate =
+          allSorted.length > 0 ? allSorted[allSorted.length - 1]?.date : null;
+
+        showToast(
+          "success",
+          `Backfill Complete (${allSorted.length} workouts)`,
+          oldestDate
+            ? `Pulled ${totalFetched} from Strava · oldest ${formatShortDate(oldestDate)}`
+            : "No older workouts returned by Strava."
+        );
+        return;
+      }
+
+      // Quick recent sync (last 60 days)
       const res = await fetch("/api/strava/sync", {
         method: "POST",
         headers: {
           Authorization: `Bearer ${idToken}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ fullBackfill }),
+        body: JSON.stringify({ fullBackfill: false }),
       });
       const rawText = await res.text();
       let data: {
@@ -1527,10 +1632,8 @@ export function ProductivityApp() {
       );
       showToast(
         "success",
-        fullBackfill
-          ? `Backfilled ${data.syncedCount ?? data.activities.length} workouts`
-          : `Synced ${data.syncedCount ?? data.activities.length} workouts`,
-        fullBackfill ? "Full Strava history imported" : "Updated from Strava"
+        `Synced ${data.syncedCount ?? data.activities.length} workouts`,
+        "Updated from Strava"
       );
     } catch (err) {
       showToast(
@@ -1540,6 +1643,7 @@ export function ProductivityApp() {
       );
     } finally {
       setStravaSyncing(false);
+      setStravaBackfillProgress(null);
     }
   };
 
@@ -1805,6 +1909,7 @@ export function ProductivityApp() {
             goals={fitnessGoals}
             strava={stravaConnection}
             syncing={stravaSyncing}
+            backfillProgress={stravaBackfillProgress}
             connecting={stravaConnecting}
             onConnectStrava={handleConnectStrava}
             onSyncStrava={handleSyncStrava}

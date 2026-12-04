@@ -2,11 +2,13 @@ import { NextResponse } from "next/server";
 import {
   isStravaConfigured,
   syncStravaActivitiesForUser,
+  syncStravaActivitiesPageForUser,
   verifyUserIdFromRequest,
 } from "@/lib/stravaServer";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 export async function POST(request: Request) {
   if (!isStravaConfigured()) {
@@ -21,22 +23,37 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  let fullBackfill = false;
+  let body: {
+    fullBackfill?: boolean;
+    page?: number;
+    perPage?: number;
+  } = {};
   try {
-    const body = (await request.json()) as { fullBackfill?: boolean };
-    fullBackfill = Boolean(body?.fullBackfill);
+    body = (await request.json()) as typeof body;
   } catch {
     // Empty or non-JSON body defaults to normal recent sync
   }
 
   try {
+    // Fast single-page mode for client-driven full history backfill
+    if (typeof body.page === "number" && body.page >= 1) {
+      const result = await syncStravaActivitiesPageForUser(userId, {
+        page: body.page,
+        perPage: body.perPage ?? 100,
+      });
+      return NextResponse.json({
+        ok: true,
+        ...result,
+      });
+    }
+
     const { activities, lastSyncedAt } = await syncStravaActivitiesForUser(
       userId,
-      { fullBackfill }
+      { fullBackfill: Boolean(body.fullBackfill) }
     );
     return NextResponse.json({
       ok: true,
-      fullBackfill,
+      fullBackfill: Boolean(body.fullBackfill),
       syncedCount: activities.length,
       lastSyncedAt,
       activities,
