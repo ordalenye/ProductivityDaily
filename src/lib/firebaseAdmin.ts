@@ -4,7 +4,6 @@ import {
   initializeApp,
   type App,
 } from "firebase-admin/app";
-import { getAuth, type Auth } from "firebase-admin/auth";
 import { getFirestore, type Firestore } from "firebase-admin/firestore";
 
 export function isFirebaseAdminConfigured(): boolean {
@@ -43,12 +42,6 @@ export function getFirebaseAdminApp(): App | null {
   return cachedAdminApp;
 }
 
-export function getAdminAuth(): Auth | null {
-  const app = getFirebaseAdminApp();
-  if (!app) return null;
-  return getAuth(app);
-}
-
 export function getAdminFirestore(): Firestore | null {
   const app = getFirebaseAdminApp();
   if (!app) return null;
@@ -57,6 +50,8 @@ export function getAdminFirestore(): Firestore | null {
 
 /**
  * Verifies the Bearer Firebase ID token from an API request and returns the authenticated user's UID and email.
+ * Uses Firebase Auth REST lookup first (avoids firebase-admin/auth's jwks-rsa/jose ESM require() issue on Vercel),
+ * with firebase-admin/auth as a lazy fallback.
  */
 export async function verifyRequestUser(
   request: Request
@@ -67,11 +62,43 @@ export async function verifyRequestUser(
   const idToken = authHeader.slice(7).trim();
   if (!idToken) return null;
 
-  const adminAuth = getAdminAuth();
-  if (!adminAuth) return null;
+  const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY?.trim();
+  if (apiKey) {
+    try {
+      const res = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(
+          apiKey
+        )}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ idToken }),
+          cache: "no-store",
+        }
+      );
+      if (res.ok) {
+        const data = (await res.json()) as {
+          users?: Array<{ localId?: string; email?: string }>;
+        };
+        const user = data.users?.[0];
+        if (user?.localId) {
+          return {
+            uid: user.localId,
+            email: user.email ?? null,
+          };
+        }
+      }
+    } catch {
+      // Fall through to lazy firebase-admin/auth fallback
+    }
+  }
+
+  const app = getFirebaseAdminApp();
+  if (!app) return null;
 
   try {
-    const decoded = await adminAuth.verifyIdToken(idToken);
+    const { getAuth } = await import("firebase-admin/auth");
+    const decoded = await getAuth(app).verifyIdToken(idToken);
     return {
       uid: decoded.uid,
       email: decoded.email ?? null,
