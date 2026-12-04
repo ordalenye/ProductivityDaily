@@ -1443,21 +1443,33 @@ export function ProductivityApp() {
         method: "POST",
         headers: { Authorization: `Bearer ${idToken}` },
       });
-      const data = (await res.json()) as {
-        authorizeUrl?: string;
-        error?: string;
-      };
+      const rawText = await res.text();
+      let data: { authorizeUrl?: string; error?: string } = {};
+      try {
+        data = JSON.parse(rawText) as { authorizeUrl?: string; error?: string };
+      } catch {
+        showToast(
+          "error",
+          `Strava Connect Error (${res.status})`,
+          rawText.slice(0, 120) || "Unexpected server response."
+        );
+        return;
+      }
       if (!res.ok || !data.authorizeUrl) {
         showToast(
           "error",
-          "Strava Not Configured Yet",
-          data.error || "Add STRAVA_CLIENT_ID and STRAVA_CLIENT_SECRET first."
+          "Strava Connect Failed",
+          data.error || `Server returned status ${res.status}.`
         );
         return;
       }
       window.location.href = data.authorizeUrl;
-    } catch {
-      showToast("error", "Strava Connect Failed", "Network error.");
+    } catch (err) {
+      showToast(
+        "error",
+        "Strava Connect Failed",
+        err instanceof Error ? err.message : "Network error."
+      );
     } finally {
       setStravaConnecting(false);
     }
@@ -1475,17 +1487,28 @@ export function ProductivityApp() {
         method: "POST",
         headers: { Authorization: `Bearer ${idToken}` },
       });
-      const data = (await res.json()) as {
+      const rawText = await res.text();
+      let data: {
         activities?: StravaActivity[];
         syncedCount?: number;
         lastSyncedAt?: string;
         error?: string;
-      };
+      } = {};
+      try {
+        data = JSON.parse(rawText) as typeof data;
+      } catch {
+        showToast(
+          "error",
+          `Strava Sync Error (${res.status})`,
+          rawText.slice(0, 120) || "Unexpected server response."
+        );
+        return;
+      }
       if (!res.ok || !Array.isArray(data.activities)) {
         showToast(
           "error",
           "Strava Sync Failed",
-          data.error || "Could not fetch activities."
+          data.error || `Could not fetch activities (${res.status}).`
         );
         return;
       }
@@ -1501,8 +1524,12 @@ export function ProductivityApp() {
         `Synced ${data.syncedCount ?? data.activities.length} workouts`,
         "Updated from Strava"
       );
-    } catch {
-      showToast("error", "Strava Sync Failed", "Network error.");
+    } catch (err) {
+      showToast(
+        "error",
+        "Strava Sync Failed",
+        err instanceof Error ? err.message : "Network error."
+      );
     } finally {
       setStravaSyncing(false);
     }

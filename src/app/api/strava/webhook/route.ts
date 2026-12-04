@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { getAdminFirestore } from "@/lib/firebaseAdmin";
-import { toFirestoreDocId } from "@/lib/firestoreStore";
 import { syncSingleStravaActivity } from "@/lib/stravaServer";
+
+function toFirestoreDocId(id: string): string {
+  return encodeURIComponent(id).replace(/\./g, "%2E");
+}
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";

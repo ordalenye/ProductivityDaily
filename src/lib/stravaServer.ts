@@ -1,10 +1,13 @@
 import crypto from "crypto";
 import { getAdminFirestore } from "@/lib/firebaseAdmin";
-import { toFirestoreDocId } from "@/lib/firestoreStore";
 import type {
   StravaActivity,
   StravaConnectionPublic,
 } from "@/types/timetable";
+
+function toFirestoreDocId(id: string): string {
+  return encodeURIComponent(id).replace(/\./g, "%2E");
+}
 
 const STRAVA_TOKEN_URL = "https://www.strava.com/oauth/token";
 const STRAVA_API_BASE = "https://www.strava.com/api/v3";
