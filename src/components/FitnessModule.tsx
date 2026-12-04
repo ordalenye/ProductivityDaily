@@ -97,6 +97,9 @@ export function FitnessModule({
   const todayIso = getRelativeDateISO(0);
   const [sportFilter, setSportFilter] = useState<SportFilter>("all");
   const [visibleCount, setVisibleCount] = useState<number>(25);
+  const [selectedHeatmapDate, setSelectedHeatmapDate] = useState<string | null>(
+    null
+  );
   const [editingGoals, setEditingGoals] = useState(false);
   const [confirmDisconnectOpen, setConfirmDisconnectOpen] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
@@ -123,6 +126,13 @@ export function FitnessModule({
     () => getActivityHeatmapDays(activities, todayIso),
     [activities, todayIso]
   );
+
+  const selectedDayActivities = useMemo(() => {
+    if (!selectedHeatmapDate) return [];
+    return activities
+      .filter((a) => a.date === selectedHeatmapDate)
+      .sort((a, b) => a.startTime.localeCompare(b.startTime));
+  }, [activities, selectedHeatmapDate]);
 
   const balance = useMemo(
     () => getMindBodyBalance(focusSessions, activities, todayIso, 4),
@@ -578,31 +588,113 @@ export function FitnessModule({
             </span>
           ))}
           {heatmapDays.map((day) => {
+            const isSelected = selectedHeatmapDate === day.date;
             const bg =
               day.level === 0
-                ? "bg-zinc-800/80"
+                ? "bg-zinc-800/80 hover:bg-zinc-700/80"
                 : day.level === 1
-                  ? "bg-orange-500/35 border border-orange-400/25"
+                  ? "bg-orange-500/35 border border-orange-400/25 hover:bg-orange-500/45"
                   : day.level === 2
-                    ? "bg-orange-500/70 border border-orange-400/40"
-                    : "bg-orange-400 border border-orange-300/60";
+                    ? "bg-orange-500/70 border border-orange-400/40 hover:bg-orange-500/80"
+                    : "bg-orange-400 border border-orange-300/60 hover:bg-orange-300";
             return (
-              <div
+              <button
                 key={day.date}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() =>
+                  setSelectedHeatmapDate((prev) =>
+                    prev === day.date ? null : day.date
+                  )
+                }
                 title={`${formatShortDate(day.date)}: ${
                   day.count > 0
                     ? `${day.count} workout${day.count === 1 ? "" : "s"} (${day.minutes}m)`
                     : "Rest day"
                 }`}
-                className={`flex h-7 items-center justify-center rounded-lg text-[10px] font-semibold tabular-nums transition ${bg} ${
-                  day.isToday ? "ring-2 ring-zinc-100/80 ring-offset-1 ring-offset-zinc-900" : ""
+                className={`flex h-7 items-center justify-center rounded-lg text-[10px] font-semibold tabular-nums transition active:scale-95 ${bg} ${
+                  isSelected
+                    ? "ring-2 ring-orange-300 ring-offset-1 ring-offset-zinc-900"
+                    : day.isToday
+                      ? "ring-2 ring-zinc-100/80 ring-offset-1 ring-offset-zinc-900"
+                      : ""
                 } ${day.level >= 2 ? "text-zinc-950" : "text-zinc-400"}`}
               >
                 {day.count > 0 ? day.minutes : ""}
-              </div>
+              </button>
             );
           })}
         </div>
+
+        {/* Selected Day Breakdown */}
+        {selectedHeatmapDate && (
+          <div className="space-y-2 rounded-xl border border-orange-400/25 bg-zinc-950/80 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-zinc-100">
+                {formatShortDate(selectedHeatmapDate)}
+                {selectedHeatmapDate === todayIso ? " (Today)" : ""}
+              </p>
+              <button
+                type="button"
+                onClick={() => setSelectedHeatmapDate(null)}
+                aria-label="Close day details"
+                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {selectedDayActivities.length === 0 ? (
+              <p className="text-[11px] text-zinc-500">
+                Rest day — no workouts logged.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {selectedDayActivities.map((act) => {
+                  const cat = classifySport(act.sportType);
+                  const dist = formatDistanceKm(act.distanceMeters);
+                  const pace =
+                    cat === "run" || cat === "walk"
+                      ? formatPace(act.distanceMeters, act.movingTimeSeconds)
+                      : null;
+                  return (
+                    <div
+                      key={act.id}
+                      className="flex items-start gap-2.5 rounded-xl border border-white/[0.06] bg-zinc-900/90 p-2.5"
+                    >
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-orange-400/25 bg-orange-500/15 text-orange-300">
+                        <SportIcon category={cat} className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="truncate text-xs font-semibold text-zinc-100">
+                            {act.name}
+                          </p>
+                          <span className="shrink-0 text-[10px] font-medium text-zinc-400 tabular-nums">
+                            {act.startTime}–{act.endTime}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-zinc-400 tabular-nums">
+                          <span className="font-medium text-orange-300">
+                            {formatWorkoutDuration(act.movingTimeSeconds)}
+                          </span>
+                          <span>{formatSportLabel(act.sportType)}</span>
+                          {dist && <span>{dist}</span>}
+                          {pace && <span>{pace}</span>}
+                          {act.averageHeartrate && (
+                            <span className="text-rose-300">
+                              {act.averageHeartrate} bpm
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Mind + Body Balance Card */}
