@@ -1,9 +1,59 @@
 import crypto from "crypto";
-import { getAdminFirestore } from "@/lib/firebaseAdmin";
 import type {
   StravaActivity,
   StravaConnectionPublic,
 } from "@/types/timetable";
+
+async function loadAdminFirestore() {
+  const mod = await import("@/lib/firebaseAdmin");
+  return mod.getAdminFirestore();
+}
+
+/**
+ * Verifies a Firebase ID token from the Authorization header.
+ * Uses Firebase Admin when available, and falls back to Firebase Auth REST lookup
+ * so OAuth initiation never fails due to Admin SDK bundling issues.
+ */
+export async function verifyUserIdFromRequest(
+  request: Request
+): Promise<string | null> {
+  const authHeader = request.headers.get("authorization") || "";
+  if (!authHeader.startsWith("Bearer ")) return null;
+  const idToken = authHeader.slice(7).trim();
+  if (!idToken) return null;
+
+  try {
+    const mod = await import("@/lib/firebaseAdmin");
+    const uid = await mod.verifyRequestUserId(request);
+    if (uid) return uid;
+  } catch {
+    // Fall through to Firebase Auth REST verification
+  }
+
+  const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY?.trim();
+  if (!apiKey) return null;
+
+  try {
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(
+        apiKey
+      )}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idToken }),
+        cache: "no-store",
+      }
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      users?: Array<{ localId?: string }>;
+    };
+    return data.users?.[0]?.localId ?? null;
+  } catch {
+    return null;
+  }
+}
 
 function toFirestoreDocId(id: string): string {
   return encodeURIComponent(id).replace(/\./g, "%2E");
@@ -156,7 +206,7 @@ export async function saveStravaConnectionForUser(
   userId: string,
   tokenRes: StravaTokenResponse
 ): Promise<StravaConnectionPublic> {
-  const db = getAdminFirestore();
+  const db = await loadAdminFirestore();
   if (!db) {
     throw new Error("Firebase Admin is not configured on the server.");
   }
@@ -218,7 +268,7 @@ export async function saveStravaConnectionForUser(
 export async function getValidStravaAccessToken(
   userId: string
 ): Promise<string | null> {
-  const db = getAdminFirestore();
+  const db = await loadAdminFirestore();
   if (!db) return null;
 
   const ref = db
@@ -330,7 +380,7 @@ export async function syncStravaActivitiesForUser(
   userId: string,
   daysBack = 60
 ): Promise<{ activities: StravaActivity[]; lastSyncedAt: string }> {
-  const db = getAdminFirestore();
+  const db = await loadAdminFirestore();
   if (!db) {
     throw new Error("Firebase Admin is not configured on the server.");
   }
@@ -407,7 +457,7 @@ export async function syncSingleStravaActivity(
   userId: string,
   stravaActivityId: number
 ): Promise<StravaActivity | null> {
-  const db = getAdminFirestore();
+  const db = await loadAdminFirestore();
   if (!db) return null;
 
   const accessToken = await getValidStravaAccessToken(userId);
@@ -442,7 +492,7 @@ export async function syncSingleStravaActivity(
 }
 
 export async function disconnectStravaForUser(userId: string): Promise<void> {
-  const db = getAdminFirestore();
+  const db = await loadAdminFirestore();
   if (!db) {
     throw new Error("Firebase Admin is not configured on the server.");
   }

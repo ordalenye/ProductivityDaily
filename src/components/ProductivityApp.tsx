@@ -241,6 +241,7 @@ export function ProductivityApp() {
       }
 
       if (stravaParam) {
+        const stravaReason = params.get("reason");
         if (stravaParam === "connected") {
           showToast(
             "success",
@@ -257,7 +258,7 @@ export function ProductivityApp() {
           showToast(
             "error",
             "Strava Connection Failed",
-            "Please try connecting again."
+            stravaReason || "Please try connecting again."
           );
         }
         // Clean query param so reload doesn't repeat the toast

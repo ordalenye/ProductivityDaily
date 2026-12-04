@@ -1,12 +1,9 @@
 import { NextResponse } from "next/server";
 import {
-  isFirebaseAdminConfigured,
-  verifyRequestUserId,
-} from "@/lib/firebaseAdmin";
-import {
   createStravaOAuthState,
   getAppBaseUrl,
   isStravaConfigured,
+  verifyUserIdFromRequest,
 } from "@/lib/stravaServer";
 
 export const runtime = "nodejs";
@@ -25,21 +22,13 @@ export async function POST(request: Request) {
       );
     }
 
-    if (!isFirebaseAdminConfigured()) {
-      return NextResponse.json(
-        {
-          configured: false,
-          error:
-            "Firebase Admin credentials (FIREBASE_CLIENT_EMAIL / FIREBASE_PRIVATE_KEY) are missing on the server.",
-        },
-        { status: 503 }
-      );
-    }
-
-    const userId = await verifyRequestUserId(request);
+    const userId = await verifyUserIdFromRequest(request);
     if (!userId) {
       return NextResponse.json(
-        { error: "Could not verify your login session. Try signing out and back in." },
+        {
+          error:
+            "Could not verify your login session. Try signing out and back in.",
+        },
         { status: 401 }
       );
     }

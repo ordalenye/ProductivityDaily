@@ -47,8 +47,11 @@ export async function GET(request: Request) {
     );
   } catch (err) {
     console.error("Strava OAuth callback failed:", err);
+    const reason = encodeURIComponent(
+      err instanceof Error ? err.message.slice(0, 140) : "Unknown callback error"
+    );
     return NextResponse.redirect(
-      `${baseUrl}/?module=fitness&strava=error`
+      `${baseUrl}/?module=fitness&strava=error&reason=${reason}`
     );
   }
 }

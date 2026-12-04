@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
-import { verifyRequestUserId } from "@/lib/firebaseAdmin";
 import {
   isStravaConfigured,
   syncStravaActivitiesForUser,
+  verifyUserIdFromRequest,
 } from "@/lib/stravaServer";
 
 export const runtime = "nodejs";
@@ -16,7 +16,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const userId = await verifyRequestUserId(request);
+  const userId = await verifyUserIdFromRequest(request);
   if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
