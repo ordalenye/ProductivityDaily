@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  Activity,
   AlertCircle,
   BarChart3,
   CalendarCheck2,
@@ -22,8 +23,11 @@ import type {
   Assessment,
   AttendanceStatus,
   CountdownUnit,
+  FitnessGoals,
   FocusSession,
   HomeReminder,
+  StravaActivity,
+  StravaConnectionPublic,
   SyncCalendarResponse,
   TabKey,
   TimetableSession,
@@ -50,6 +54,7 @@ import {
   deleteHomeReminderInCloud,
   deleteHomeRemindersBatchInCloud,
   loadCloudState,
+  saveFitnessActivitiesBatchToCloud,
   saveSessionsBatchToCloud,
   saveUserSettingsToCloud,
   upsertAssessmentInCloud,
@@ -60,12 +65,19 @@ import {
   wipeAccountTimetableInCloud,
 } from "@/lib/firestoreStore";
 import { formatStudyDuration } from "@/lib/focusUtils";
+import {
+  DEFAULT_FITNESS_GOALS,
+  generateDemoActivities,
+  isFitnessReminder,
+  normalizeFitnessGoals,
+} from "@/lib/fitnessUtils";
 import { useAuth } from "@/hooks/useAuth";
 import { usePWA } from "@/hooks/usePWA";
 import { AuthGate } from "./AuthGate";
 import { ModuleHub } from "./ModuleHub";
 import { HomeModule, type HomeReminderDraft } from "./HomeModule";
 import { FocusModule, type FocusSessionDraft } from "./FocusModule";
+import { FitnessModule } from "./FitnessModule";
 import { TodayTab } from "./TodayTab";
 import { CalendarTab } from "./CalendarTab";
 import { AssessmentsTab, type AssessmentDraft } from "./AssessmentsTab";
@@ -79,6 +91,8 @@ function storageKeysForUser(userId: string) {
     assessments: `proddaily_assessments_v1_${userId}`,
     homeReminders: `proddaily_home_reminders_v1_${userId}`,
     focusSessions: `proddaily_focus_sessions_v1_${userId}`,
+    fitnessActivities: `proddaily_fitness_activities_v1_${userId}`,
+    fitnessGoals: `proddaily_fitness_goals_v1_${userId}`,
     countdownUnit: `proddaily_assessment_unit_v1_${userId}`,
     lastAssessmentNotified: `proddaily_assessment_notified_v1_${userId}`,
     lastHomeNotified: `proddaily_home_notified_v1_${userId}`,
@@ -122,6 +136,16 @@ export function ProductivityApp() {
   const [assessments, setAssessments] = useState<Assessment[]>([]);
   const [homeReminders, setHomeReminders] = useState<HomeReminder[]>([]);
   const [focusSessions, setFocusSessions] = useState<FocusSession[]>([]);
+  const [fitnessActivities, setFitnessActivities] = useState<StravaActivity[]>(
+    []
+  );
+  const [fitnessGoals, setFitnessGoals] = useState<FitnessGoals>(
+    DEFAULT_FITNESS_GOALS
+  );
+  const [stravaConnection, setStravaConnection] =
+    useState<StravaConnectionPublic | null>(null);
+  const [stravaSyncing, setStravaSyncing] = useState(false);
+  const [stravaConnecting, setStravaConnecting] = useState(false);
   const [countdownUnit, setCountdownUnit] =
     useState<CountdownUnit>("days-hours");
   const [icsUrl, setIcsUrl] = useState<string>("");
@@ -145,6 +169,8 @@ export function ProductivityApp() {
   const assessmentsRef = useRef<Assessment[]>(assessments);
   const homeRemindersRef = useRef<HomeReminder[]>(homeReminders);
   const focusSessionsRef = useRef<FocusSession[]>(focusSessions);
+  const fitnessActivitiesRef = useRef<StravaActivity[]>(fitnessActivities);
+  const autoCompletedTodayRef = useRef<Set<string>>(new Set());
   const toastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -162,6 +188,10 @@ export function ProductivityApp() {
   useEffect(() => {
     focusSessionsRef.current = focusSessions;
   }, [focusSessions]);
+
+  useEffect(() => {
+    fitnessActivitiesRef.current = fitnessActivities;
+  }, [fitnessActivities]);
 
   const showToast = useCallback(
     (variant: "success" | "error", title: string, subtitle?: string) => {
@@ -194,6 +224,7 @@ export function ProductivityApp() {
       const params = new URLSearchParams(window.location.search);
       const moduleParam = params.get("module");
       const tabParam = params.get("tab") as TabKey | null;
+      const stravaParam = params.get("strava");
       if (isWorkspaceModuleKey(moduleParam)) {
         setActiveModule(moduleParam);
         if (
@@ -207,6 +238,31 @@ export function ProductivityApp() {
         // Backwards compatibility for legacy ?tab=... notification URLs
         setActiveModule("university");
         setActiveTab(tabParam);
+      }
+
+      if (stravaParam) {
+        if (stravaParam === "connected") {
+          showToast(
+            "success",
+            "Strava Connected",
+            "Your recent workouts have been synced."
+          );
+        } else if (stravaParam === "denied") {
+          showToast(
+            "error",
+            "Strava Cancelled",
+            "Authorization was cancelled on Strava."
+          );
+        } else {
+          showToast(
+            "error",
+            "Strava Connection Failed",
+            "Please try connecting again."
+          );
+        }
+        // Clean query param so reload doesn't repeat the toast
+        const cleanUrl = `${window.location.pathname}?module=fitness`;
+        window.history.replaceState({}, "", cleanUrl);
       }
 
       const storedSessions = window.localStorage.getItem(keys.sessions);
@@ -265,6 +321,27 @@ export function ProductivityApp() {
       } else {
         setFocusSessions([]);
         focusSessionsRef.current = [];
+      }
+
+      const storedFitness = window.localStorage.getItem(keys.fitnessActivities);
+      if (storedFitness) {
+        const parsedFitness = JSON.parse(storedFitness) as StravaActivity[];
+        if (Array.isArray(parsedFitness)) {
+          setFitnessActivities(parsedFitness);
+          fitnessActivitiesRef.current = parsedFitness;
+        }
+      } else {
+        setFitnessActivities([]);
+        fitnessActivitiesRef.current = [];
+      }
+
+      const storedGoals = window.localStorage.getItem(keys.fitnessGoals);
+      if (storedGoals) {
+        setFitnessGoals(
+          normalizeFitnessGoals(JSON.parse(storedGoals) as Partial<FitnessGoals>)
+        );
+      } else {
+        setFitnessGoals(DEFAULT_FITNESS_GOALS);
       }
 
       const storedUnit = window.localStorage.getItem(
@@ -329,6 +406,14 @@ export function ProductivityApp() {
         homeRemindersRef.current = cloud.homeReminders;
         setFocusSessions(cloud.focusSessions);
         focusSessionsRef.current = cloud.focusSessions;
+        setFitnessActivities(cloud.fitnessActivities);
+        fitnessActivitiesRef.current = cloud.fitnessActivities;
+        if (cloud.settings?.fitnessGoals) {
+          setFitnessGoals(normalizeFitnessGoals(cloud.settings.fitnessGoals));
+        }
+        if (cloud.settings?.strava !== undefined) {
+          setStravaConnection(cloud.settings.strava);
+        }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
@@ -391,6 +476,100 @@ export function ProductivityApp() {
       // Ignore storage quota issues
     }
   }, [focusSessions, userId, hydratedUserId]);
+
+  useEffect(() => {
+    if (!userId || hydratedUserId !== userId) return;
+    const keys = storageKeysForUser(userId);
+    try {
+      window.localStorage.setItem(
+        keys.fitnessActivities,
+        JSON.stringify(fitnessActivities)
+      );
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [fitnessActivities, userId, hydratedUserId]);
+
+  useEffect(() => {
+    if (!userId || hydratedUserId !== userId) return;
+    const keys = storageKeysForUser(userId);
+    try {
+      window.localStorage.setItem(
+        keys.fitnessGoals,
+        JSON.stringify(fitnessGoals)
+      );
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [fitnessGoals, userId, hydratedUserId]);
+
+  // Auto-complete matching Home fitness reminders due today when a workout is logged today
+  useEffect(() => {
+    if (
+      !userId ||
+      hydratedUserId !== userId ||
+      !fitnessGoals.autoCompleteHomeReminders
+    ) {
+      return;
+    }
+    const todayIso = getRelativeDateISO(0);
+    const workedOutToday = fitnessActivities.some((a) => a.date === todayIso);
+    if (!workedOutToday) return;
+
+    const toComplete = homeReminders.filter((r) => {
+      if (r.completed) return false;
+      if (r.dueDate && r.dueDate > todayIso) return false;
+      if (!isFitnessReminder(r)) return false;
+      const guardKey = `${todayIso}:${r.id}`;
+      return !autoCompletedTodayRef.current.has(guardKey);
+    });
+
+    if (toComplete.length === 0) return;
+
+    const nowIso = new Date().toISOString();
+    const updates = new Map<string, HomeReminder>();
+    for (const target of toComplete) {
+      autoCompletedTodayRef.current.add(`${todayIso}:${target.id}`);
+      const repeatDays = target.repeatIntervalDays ?? 0;
+      if (repeatDays > 0) {
+        const baseDate = target.dueDate || todayIso;
+        updates.set(target.id, {
+          ...target,
+          dueDate: addDaysToIsoDate(baseDate, repeatDays),
+          completed: false,
+          completedAt: nowIso,
+          updatedAt: nowIso,
+        });
+      } else {
+        updates.set(target.id, {
+          ...target,
+          completed: true,
+          completedAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
+    }
+
+    setHomeReminders((prev) => prev.map((r) => updates.get(r.id) ?? r));
+    for (const updated of updates.values()) {
+      upsertHomeReminderInCloud(userId, updated).catch(() => {});
+    }
+
+    showToast(
+      "success",
+      `Auto-completed ${toComplete.length} fitness reminder${
+        toComplete.length === 1 ? "" : "s"
+      }`,
+      toComplete.map((r) => r.title).join(", ")
+    );
+  }, [
+    fitnessActivities,
+    homeReminders,
+    fitnessGoals.autoCompleteHomeReminders,
+    userId,
+    hydratedUserId,
+    showToast,
+  ]);
 
   // Trigger a once-per-day local notification when assessments are in their reminder window
   useEffect(() => {
@@ -1012,6 +1191,7 @@ export function ProductivityApp() {
           repeatIntervalDays:
             draft.repeatIntervalDays > 0 ? draft.repeatIntervalDays : undefined,
           notificationsEnabled: draft.notificationsEnabled,
+          autoCompleteOnWorkout: draft.autoCompleteOnWorkout,
           updatedAt: nowIso,
         }
       : {
@@ -1025,6 +1205,7 @@ export function ProductivityApp() {
           repeatIntervalDays:
             draft.repeatIntervalDays > 0 ? draft.repeatIntervalDays : undefined,
           notificationsEnabled: draft.notificationsEnabled,
+          autoCompleteOnWorkout: draft.autoCompleteOnWorkout,
           completed: false,
           createdAt: nowIso,
           updatedAt: nowIso,
@@ -1250,6 +1431,149 @@ export function ProductivityApp() {
     }
   };
 
+  const handleConnectStrava = async () => {
+    setStravaConnecting(true);
+    try {
+      const idToken = await auth.getIdToken();
+      if (!idToken) {
+        showToast("error", "Sign in required", "Could not verify your session.");
+        return;
+      }
+      const res = await fetch("/api/strava/auth", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      const data = (await res.json()) as {
+        authorizeUrl?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.authorizeUrl) {
+        showToast(
+          "error",
+          "Strava Not Configured Yet",
+          data.error || "Add STRAVA_CLIENT_ID and STRAVA_CLIENT_SECRET first."
+        );
+        return;
+      }
+      window.location.href = data.authorizeUrl;
+    } catch {
+      showToast("error", "Strava Connect Failed", "Network error.");
+    } finally {
+      setStravaConnecting(false);
+    }
+  };
+
+  const handleSyncStrava = async () => {
+    setStravaSyncing(true);
+    try {
+      const idToken = await auth.getIdToken();
+      if (!idToken) {
+        showToast("error", "Sign in required", "Could not verify your session.");
+        return;
+      }
+      const res = await fetch("/api/strava/sync", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      const data = (await res.json()) as {
+        activities?: StravaActivity[];
+        syncedCount?: number;
+        lastSyncedAt?: string;
+        error?: string;
+      };
+      if (!res.ok || !Array.isArray(data.activities)) {
+        showToast(
+          "error",
+          "Strava Sync Failed",
+          data.error || "Could not fetch activities."
+        );
+        return;
+      }
+      setFitnessActivities(data.activities);
+      fitnessActivitiesRef.current = data.activities;
+      setStravaConnection((prev) =>
+        prev
+          ? { ...prev, lastSyncedAt: data.lastSyncedAt ?? new Date().toISOString() }
+          : { connected: true, lastSyncedAt: data.lastSyncedAt ?? new Date().toISOString() }
+      );
+      showToast(
+        "success",
+        `Synced ${data.syncedCount ?? data.activities.length} workouts`,
+        "Updated from Strava"
+      );
+    } catch {
+      showToast("error", "Strava Sync Failed", "Network error.");
+    } finally {
+      setStravaSyncing(false);
+    }
+  };
+
+  const handleDisconnectStrava = async () => {
+    try {
+      const idToken = await auth.getIdToken();
+      if (idToken) {
+        await fetch("/api/strava/disconnect", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+      }
+      setStravaConnection({ connected: false, lastSyncedAt: null });
+      showToast("success", "Strava Disconnected", "Account unlinked.");
+    } catch {
+      showToast("error", "Disconnect Failed", "Could not unlink Strava.");
+    }
+  };
+
+  const handleSaveFitnessGoals = (nextGoals: FitnessGoals) => {
+    const normalized = normalizeFitnessGoals(nextGoals);
+    setFitnessGoals(normalized);
+    saveUserSettingsToCloud(userId, { fitnessGoals: normalized })
+      .then((saved) => {
+        if (saved) {
+          setCloudStatus("connected");
+          setCloudError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        setCloudStatus("error");
+        setCloudError(err instanceof Error ? err.message : String(err));
+      });
+    showToast(
+      "success",
+      "Fitness Goals Updated",
+      `${normalized.weeklyWorkoutsTarget} workouts · ${normalized.weeklyMinutesTarget}m · ${normalized.weeklyDistanceKmTarget} km/wk`
+    );
+  };
+
+  const handleLoadDemoActivities = () => {
+    const demo = generateDemoActivities(getRelativeDateISO(0));
+    setFitnessActivities(demo);
+    fitnessActivitiesRef.current = demo;
+    saveFitnessActivitiesBatchToCloud(userId, demo).catch(() => {});
+    showToast(
+      "success",
+      "Sample Workouts Loaded",
+      "Explore goals, heatmap, balance chart & calendar overlay."
+    );
+  };
+
+  const handleClearDemoActivities = () => {
+    const demoIds = fitnessActivitiesRef.current
+      .filter((a) => a.source === "demo")
+      .map((a) => a.id);
+    const remaining = fitnessActivitiesRef.current.filter(
+      (a) => a.source !== "demo"
+    );
+    setFitnessActivities(remaining);
+    fitnessActivitiesRef.current = remaining;
+    if (demoIds.length > 0) {
+      saveFitnessActivitiesBatchToCloud(userId, [], {
+        removeIds: demoIds,
+      }).catch(() => {});
+    }
+    showToast("success", "Sample Data Cleared", "Removed demo workouts.");
+  };
+
   const handleOpenModule = (
     moduleKey: ActiveWorkspaceModule,
     uniTab?: TabKey
@@ -1300,7 +1624,9 @@ export function ProductivityApp() {
             ? "from-emerald-500/10"
             : activeModule === "focus"
               ? "from-amber-500/10"
-              : "from-indigo-500/10"
+              : activeModule === "fitness"
+                ? "from-orange-500/10"
+                : "from-indigo-500/10"
         }`}
       />
 
@@ -1370,7 +1696,9 @@ export function ProductivityApp() {
                   ? "border-indigo-400/30 bg-indigo-500/15 text-indigo-200"
                   : activeModule === "focus"
                     ? "border-amber-400/30 bg-amber-500/15 text-amber-200"
-                    : "border-emerald-400/30 bg-emerald-500/15 text-emerald-200"
+                    : activeModule === "fitness"
+                      ? "border-orange-400/30 bg-orange-500/15 text-orange-200"
+                      : "border-emerald-400/30 bg-emerald-500/15 text-emerald-200"
               }`}
             >
               {activeModule === "university" ? (
@@ -1382,6 +1710,11 @@ export function ProductivityApp() {
                 <>
                   <Timer className="h-3.5 w-3.5" />
                   Study &amp; Focus
+                </>
+              ) : activeModule === "fitness" ? (
+                <>
+                  <Activity className="h-3.5 w-3.5" />
+                  Fitness
                 </>
               ) : (
                 <>
@@ -1421,9 +1754,29 @@ export function ProductivityApp() {
             assessments={assessments}
             homeReminders={homeReminders}
             focusSessions={focusSessions}
+            fitnessActivities={fitnessActivities}
+            fitnessGoals={fitnessGoals}
             cloudStatus={cloudStatus}
             onOpenModule={handleOpenModule}
             onSignOut={auth.signOut}
+          />
+        )}
+
+        {/* Fitness Module */}
+        {activeModule === "fitness" && (
+          <FitnessModule
+            activities={fitnessActivities}
+            focusSessions={focusSessions}
+            goals={fitnessGoals}
+            strava={stravaConnection}
+            syncing={stravaSyncing}
+            connecting={stravaConnecting}
+            onConnectStrava={handleConnectStrava}
+            onSyncStrava={handleSyncStrava}
+            onDisconnectStrava={handleDisconnectStrava}
+            onSaveGoals={handleSaveFitnessGoals}
+            onLoadDemoActivities={handleLoadDemoActivities}
+            onClearDemoActivities={handleClearDemoActivities}
           />
         )}
 
@@ -1457,13 +1810,18 @@ export function ProductivityApp() {
             {activeTab === "today" && (
               <TodayTab
                 sessions={sessions}
+                fitnessActivities={fitnessActivities}
                 onSetStatus={handleSetStatus}
                 pwa={pwa}
                 devMode={devModeActive}
               />
             )}
             {activeTab === "calendar" && (
-              <CalendarTab sessions={sessions} onSetStatus={handleSetStatus} />
+              <CalendarTab
+                sessions={sessions}
+                fitnessActivities={fitnessActivities}
+                onSetStatus={handleSetStatus}
+              />
             )}
             {activeTab === "assessments" && (
               <AssessmentsTab

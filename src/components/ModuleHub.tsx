@@ -1,10 +1,12 @@
 "use client";
 
 import {
+  Activity,
   BellRing,
   CalendarCheck2,
   ChevronRight,
   ClipboardCheck,
+  Flame,
   GraduationCap,
   Home,
   LayoutGrid,
@@ -15,8 +17,10 @@ import {
 } from "lucide-react";
 import type {
   Assessment,
+  FitnessGoals,
   FocusSession,
   HomeReminder,
+  StravaActivity,
   TabKey,
   TimetableSession,
 } from "@/types/timetable";
@@ -25,6 +29,10 @@ import { formatLongDate, getRelativeDateISO } from "@/lib/dateUtils";
 import { isAssessmentInNotifyWindow } from "@/lib/assessmentUtils";
 import { getReminderBucket } from "@/lib/homeReminderUtils";
 import { formatStudyDuration, getFocusTotals } from "@/lib/focusUtils";
+import {
+  getWeeklyFitnessStats,
+  getWeeklyGoalStreak,
+} from "@/lib/fitnessUtils";
 
 interface ModuleHubProps {
   account: {
@@ -36,6 +44,8 @@ interface ModuleHubProps {
   assessments: Assessment[];
   homeReminders: HomeReminder[];
   focusSessions: FocusSession[];
+  fitnessActivities: StravaActivity[];
+  fitnessGoals: FitnessGoals;
   cloudStatus: "connecting" | "connected" | "local" | "error";
   onOpenModule: (moduleKey: ActiveWorkspaceModule, uniTab?: TabKey) => void;
   onSignOut: () => Promise<void>;
@@ -54,6 +64,8 @@ export function ModuleHub({
   assessments,
   homeReminders,
   focusSessions,
+  fitnessActivities,
+  fitnessGoals,
   cloudStatus,
   onOpenModule,
   onSignOut,
@@ -82,6 +94,18 @@ export function ModuleHub({
 
   // Focus live metrics
   const focusTotals = getFocusTotals(focusSessions, todayIso);
+
+  // Fitness live metrics
+  const fitnessStats = getWeeklyFitnessStats(
+    fitnessActivities,
+    todayIso,
+    fitnessGoals
+  );
+  const fitnessStreak = getWeeklyGoalStreak(
+    fitnessActivities,
+    fitnessGoals.weeklyWorkoutsTarget,
+    todayIso
+  );
 
   return (
     <div className="space-y-6 pb-8">
@@ -210,14 +234,17 @@ export function ModuleHub({
           {APP_MODULES.map((mod) => {
             const isUniversity = mod.key === "university";
             const isFocus = mod.key === "focus";
+            const isFitness = mod.key === "fitness";
             const Icon = isUniversity
               ? GraduationCap
               : isFocus
                 ? Timer
-                : Home;
+                : isFitness
+                  ? Activity
+                  : Home;
             const badgeCount = isUniversity
               ? uniUrgentCount
-              : isFocus
+              : isFocus || isFitness
                 ? 0
                 : homeDueCount;
 
@@ -225,13 +252,17 @@ export function ModuleHub({
               ? "border-indigo-400/25 hover:border-indigo-400/45 bg-gradient-to-br from-indigo-500/[0.11] via-zinc-900/95 to-zinc-900/95"
               : isFocus
                 ? "border-amber-400/25 hover:border-amber-400/45 bg-gradient-to-br from-amber-500/[0.11] via-zinc-900/95 to-zinc-900/95"
-                : "border-emerald-400/25 hover:border-emerald-400/45 bg-gradient-to-br from-emerald-500/[0.11] via-zinc-900/95 to-zinc-900/95";
+                : isFitness
+                  ? "border-orange-400/25 hover:border-orange-400/45 bg-gradient-to-br from-orange-500/[0.11] via-zinc-900/95 to-zinc-900/95"
+                  : "border-emerald-400/25 hover:border-emerald-400/45 bg-gradient-to-br from-emerald-500/[0.11] via-zinc-900/95 to-zinc-900/95";
 
             const iconBox = isUniversity
               ? "border-indigo-400/30 bg-indigo-500/20 text-indigo-300"
               : isFocus
                 ? "border-amber-400/30 bg-amber-500/20 text-amber-300"
-                : "border-emerald-400/30 bg-emerald-500/20 text-emerald-300";
+                : isFitness
+                  ? "border-orange-400/30 bg-orange-500/20 text-orange-300"
+                  : "border-emerald-400/30 bg-emerald-500/20 text-emerald-300";
 
             return (
               <button
@@ -309,6 +340,24 @@ export function ModuleHub({
                         time
                       </span>
                     </>
+                  ) : isFitness ? (
+                    <>
+                      <span className="rounded-lg border border-orange-400/30 bg-orange-500/15 px-2 py-1 text-[11px] font-medium text-orange-200 tabular-nums">
+                        {fitnessStats.workoutsCount} /{" "}
+                        {fitnessGoals.weeklyWorkoutsTarget} workouts this wk
+                      </span>
+                      {fitnessStats.movedToday && (
+                        <span className="rounded-lg border border-emerald-400/30 bg-emerald-500/15 px-2 py-1 text-[11px] font-medium text-emerald-200">
+                          Moved today
+                        </span>
+                      )}
+                      {fitnessStreak > 0 && (
+                        <span className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-zinc-950/70 px-2 py-1 text-[11px] font-medium text-zinc-300 tabular-nums">
+                          <Flame className="h-3 w-3 text-orange-400" />
+                          {fitnessStreak} wk streak
+                        </span>
+                      )}
+                    </>
                   ) : (
                     <>
                       {overdueRemindersCount > 0 && (
@@ -342,8 +391,8 @@ export function ModuleHub({
                 Room for more modules
               </p>
               <p className="mt-0.5 text-[11px] leading-snug text-zinc-500">
-                Add new workspaces like Fitness, Finance, or Work anytime to
-                grow ProdDaily.
+                Add new workspaces like Finance, Habits, or Work anytime to grow
+                ProdDaily.
               </p>
             </div>
           </div>

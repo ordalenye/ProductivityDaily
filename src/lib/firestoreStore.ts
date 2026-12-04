@@ -17,6 +17,7 @@ import type {
   HomeReminder,
   ReminderPriority,
   StoredPushSubscription,
+  StravaActivity,
   TimetableSession,
   UserSettingsDoc,
 } from "@/types/timetable";
@@ -69,6 +70,12 @@ function getFocusSessionsCollectionRef(userId: string) {
   return collection(db, "users", userId, "focusSessions");
 }
 
+function getFitnessActivitiesCollectionRef(userId: string) {
+  const db = getFirestoreDb();
+  if (!db || !userId) return null;
+  return collection(db, "users", userId, "fitnessActivities");
+}
+
 function normalizeFocusMode(value: unknown): FocusTimerMode {
   if (value === "pomodoro" || value === "stopwatch" || value === "manual") {
     return value;
@@ -88,11 +95,12 @@ export interface LoadedCloudState {
   assessments: Assessment[];
   homeReminders: HomeReminder[];
   focusSessions: FocusSession[];
+  fitnessActivities: StravaActivity[];
 }
 
 /**
- * Loads the authenticated user's saved settings (.ics URL, push subscription),
- * stored sessions, assessments, home reminders, and focus sessions from `users/{userId}` in Firestore.
+ * Loads the authenticated user's saved settings (.ics URL, push subscription, Strava),
+ * stored sessions, assessments, home reminders, focus sessions, and fitness activities from `users/{userId}` in Firestore.
  */
 export async function loadCloudState(userId: string): Promise<LoadedCloudState> {
   if (!isFirebaseConfigured() || !userId) {
@@ -103,6 +111,7 @@ export async function loadCloudState(userId: string): Promise<LoadedCloudState> 
       assessments: [],
       homeReminders: [],
       focusSessions: [],
+      fitnessActivities: [],
     };
   }
 
@@ -111,12 +120,14 @@ export async function loadCloudState(userId: string): Promise<LoadedCloudState> 
   const assessmentsRef = getAssessmentsCollectionRef(userId);
   const homeRemindersRef = getHomeRemindersCollectionRef(userId);
   const focusSessionsRef = getFocusSessionsCollectionRef(userId);
+  const fitnessActivitiesRef = getFitnessActivitiesCollectionRef(userId);
   if (
     !userRef ||
     !sessionsRef ||
     !assessmentsRef ||
     !homeRemindersRef ||
-    !focusSessionsRef
+    !focusSessionsRef ||
+    !fitnessActivitiesRef
   ) {
     return {
       connected: false,
@@ -125,6 +136,7 @@ export async function loadCloudState(userId: string): Promise<LoadedCloudState> 
       assessments: [],
       homeReminders: [],
       focusSessions: [],
+      fitnessActivities: [],
     };
   }
 
@@ -134,12 +146,14 @@ export async function loadCloudState(userId: string): Promise<LoadedCloudState> 
     assessmentsSnap,
     homeRemindersSnap,
     focusSessionsSnap,
+    fitnessActivitiesSnap,
   ] = await Promise.all([
     getDoc(userRef),
     getDocs(sessionsRef),
     getDocs(assessmentsRef),
     getDocs(homeRemindersRef),
     getDocs(focusSessionsRef),
+    getDocs(fitnessActivitiesRef),
   ]);
 
   const settings = userSnap.exists()
@@ -237,6 +251,7 @@ export async function loadCloudState(userId: string): Promise<LoadedCloudState> 
           ? Math.round(data.repeatIntervalDays)
           : undefined,
       notificationsEnabled: data.notificationsEnabled ?? true,
+      autoCompleteOnWorkout: Boolean(data.autoCompleteOnWorkout),
       completed: Boolean(data.completed),
       completedAt: data.completedAt,
       createdAt: data.createdAt ?? nowIso,
@@ -269,6 +284,41 @@ export async function loadCloudState(userId: string): Promise<LoadedCloudState> 
     (b.completedAt || b.date).localeCompare(a.completedAt || a.date)
   );
 
+  const fitnessActivities: StravaActivity[] = [];
+  fitnessActivitiesSnap.forEach((docSnap) => {
+    const data = docSnap.data() as Partial<StravaActivity>;
+    if (!data.id || !data.name || !data.date) return;
+    fitnessActivities.push({
+      id: data.id,
+      stravaId: data.stravaId,
+      name: data.name,
+      sportType: data.sportType ?? "Workout",
+      date: data.date,
+      startTime: data.startTime ?? "08:00",
+      endTime: data.endTime ?? "09:00",
+      startDateIso: data.startDateIso ?? `${data.date}T${data.startTime ?? "08:00"}:00`,
+      movingTimeSeconds: Math.max(0, Math.round(data.movingTimeSeconds ?? 0)),
+      elapsedTimeSeconds: Math.max(
+        0,
+        Math.round(data.elapsedTimeSeconds ?? data.movingTimeSeconds ?? 0)
+      ),
+      distanceMeters: Math.max(0, Number(data.distanceMeters ?? 0)),
+      totalElevationGain: Math.max(0, Number(data.totalElevationGain ?? 0)),
+      averageHeartrate:
+        typeof data.averageHeartrate === "number"
+          ? data.averageHeartrate
+          : undefined,
+      calories: typeof data.calories === "number" ? data.calories : undefined,
+      source: data.source === "demo" ? "demo" : "strava",
+    });
+  });
+
+  fitnessActivities.sort((a, b) =>
+    (b.startDateIso || `${b.date}T${b.startTime}`).localeCompare(
+      a.startDateIso || `${a.date}T${a.startTime}`
+    )
+  );
+
   return {
     connected: true,
     settings,
@@ -276,6 +326,7 @@ export async function loadCloudState(userId: string): Promise<LoadedCloudState> 
     assessments,
     homeReminders,
     focusSessions,
+    fitnessActivities,
   };
 }
 
@@ -661,5 +712,61 @@ export async function deleteFocusSessionInCloud(
   );
 
   await deleteDoc(ref);
+  return true;
+}
+
+/**
+ * Batch-writes fitness activities (e.g. demo or synced) to `users/{userId}/fitnessActivities`.
+ */
+export async function saveFitnessActivitiesBatchToCloud(
+  userId: string,
+  activities: StravaActivity[],
+  options: { removeIds?: string[] } = {}
+): Promise<boolean> {
+  const db = getFirestoreDb();
+  if (!db || !userId) return false;
+
+  const ops: Array<
+    | { kind: "set"; activity: StravaActivity }
+    | { kind: "delete"; id: string }
+  > = [];
+
+  for (const id of options.removeIds ?? []) {
+    ops.push({ kind: "delete", id });
+  }
+  for (const activity of activities) {
+    ops.push({ kind: "set", activity });
+  }
+
+  const CHUNK_SIZE = 450;
+  const nowIso = new Date().toISOString();
+
+  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    const chunk = ops.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const op of chunk) {
+      const ref = doc(
+        db,
+        "users",
+        userId,
+        "fitnessActivities",
+        toFirestoreDocId(op.kind === "set" ? op.activity.id : op.id)
+      );
+      if (op.kind === "delete") {
+        batch.delete(ref);
+      } else {
+        batch.set(
+          ref,
+          stripUndefined({
+            ...op.activity,
+            updatedAt: nowIso,
+          }),
+          { merge: true }
+        );
+      }
+    }
+    await batch.commit();
+  }
+
   return true;
 }

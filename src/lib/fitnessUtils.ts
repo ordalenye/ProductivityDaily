@@ -1,0 +1,600 @@
+import type {
+  FitnessGoals,
+  FocusSession,
+  HomeReminder,
+  StravaActivity,
+} from "@/types/timetable";
+
+export const DEFAULT_FITNESS_GOALS: FitnessGoals = {
+  weeklyWorkoutsTarget: 4,
+  weeklyMinutesTarget: 150,
+  weeklyDistanceKmTarget: 15,
+  autoCompleteHomeReminders: true,
+};
+
+export function normalizeFitnessGoals(
+  raw?: Partial<FitnessGoals> | null
+): FitnessGoals {
+  return {
+    weeklyWorkoutsTarget:
+      typeof raw?.weeklyWorkoutsTarget === "number" &&
+      raw.weeklyWorkoutsTarget >= 1
+        ? Math.min(21, Math.round(raw.weeklyWorkoutsTarget))
+        : DEFAULT_FITNESS_GOALS.weeklyWorkoutsTarget,
+    weeklyMinutesTarget:
+      typeof raw?.weeklyMinutesTarget === "number" &&
+      raw.weeklyMinutesTarget >= 15
+        ? Math.min(2000, Math.round(raw.weeklyMinutesTarget))
+        : DEFAULT_FITNESS_GOALS.weeklyMinutesTarget,
+    weeklyDistanceKmTarget:
+      typeof raw?.weeklyDistanceKmTarget === "number" &&
+      raw.weeklyDistanceKmTarget >= 1
+        ? Math.min(500, Math.round(raw.weeklyDistanceKmTarget))
+        : DEFAULT_FITNESS_GOALS.weeklyDistanceKmTarget,
+    autoCompleteHomeReminders:
+      raw?.autoCompleteHomeReminders ??
+      DEFAULT_FITNESS_GOALS.autoCompleteHomeReminders,
+  };
+}
+
+export function parseIsoDate(iso: string): Date {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(y, (m || 1) - 1, d || 1, 12, 0, 0, 0);
+}
+
+export function toIsoDate(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export function shiftIsoDate(iso: string, deltaDays: number): string {
+  const d = parseIsoDate(iso);
+  d.setDate(d.getDate() + deltaDays);
+  return toIsoDate(d);
+}
+
+/**
+ * Returns the Monday YYYY-MM-DD of the ISO week containing `isoDate`.
+ */
+export function getWeekStartIso(isoDate: string): string {
+  const d = parseIsoDate(isoDate);
+  const day = d.getDay(); // 0 = Sun, 1 = Mon ...
+  const diff = day === 0 ? -6 : 1 - day;
+  d.setDate(d.getDate() + diff);
+  return toIsoDate(d);
+}
+
+export function formatWorkoutDuration(seconds: number): string {
+  const safe = Math.max(0, Math.round(seconds));
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  if (hours > 0) {
+    return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  }
+  return `${Math.max(1, minutes)}m`;
+}
+
+export function formatDistanceKm(meters: number): string {
+  if (!meters || meters <= 0) return "";
+  const km = meters / 1000;
+  return km >= 10 ? `${km.toFixed(1)} km` : `${km.toFixed(2)} km`;
+}
+
+export function formatPace(
+  distanceMeters: number,
+  movingTimeSeconds: number
+): string | null {
+  if (!distanceMeters || distanceMeters < 200 || !movingTimeSeconds) {
+    return null;
+  }
+  const km = distanceMeters / 1000;
+  const secPerKm = movingTimeSeconds / km;
+  if (!Number.isFinite(secPerKm) || secPerKm <= 0 || secPerKm > 1800) {
+    return null;
+  }
+  const mins = Math.floor(secPerKm / 60);
+  const secs = Math.round(secPerKm % 60);
+  const adjMins = secs === 60 ? mins + 1 : mins;
+  const adjSecs = secs === 60 ? 0 : secs;
+  return `${adjMins}:${String(adjSecs).padStart(2, "0")} /km`;
+}
+
+export type SportCategory = "run" | "gym" | "ride" | "walk" | "other";
+
+export function classifySport(sportType: string): SportCategory {
+  const lower = (sportType || "").toLowerCase();
+  if (lower.includes("run")) return "run";
+  if (
+    lower.includes("weight") ||
+    lower.includes("workout") ||
+    lower.includes("crossfit") ||
+    lower.includes("hiit") ||
+    lower.includes("strength")
+  ) {
+    return "gym";
+  }
+  if (lower.includes("ride") || lower.includes("cycling") || lower.includes("bike")) {
+    return "ride";
+  }
+  if (lower.includes("walk") || lower.includes("hike")) return "walk";
+  return "other";
+}
+
+export function formatSportLabel(sportType: string): string {
+  if (!sportType) return "Workout";
+  if (sportType === "WeightTraining") return "Gym / Weights";
+  if (sportType === "VirtualRide") return "Indoor Ride";
+  if (sportType === "VirtualRun") return "Treadmill Run";
+  if (sportType === "HighIntensityIntervalTraining") return "HIIT";
+  return sportType.replace(/([a-z])([A-Z])/g, "$1 $2");
+}
+
+export interface WeeklyFitnessStats {
+  weekStartIso: string;
+  workoutsCount: number;
+  activeMinutes: number;
+  distanceKm: number;
+  movedToday: boolean;
+  todayWorkoutsCount: number;
+  workoutsPct: number;
+  minutesPct: number;
+  distancePct: number;
+  remainingWorkouts: number;
+  goalHit: boolean;
+}
+
+export function getWeeklyFitnessStats(
+  activities: StravaActivity[],
+  todayIso: string,
+  goals: FitnessGoals
+): WeeklyFitnessStats {
+  const weekStartIso = getWeekStartIso(todayIso);
+  const weekEndIso = shiftIsoDate(weekStartIso, 6);
+
+  let workoutsCount = 0;
+  let movingSeconds = 0;
+  let distanceMeters = 0;
+  let todayWorkoutsCount = 0;
+
+  for (const act of activities) {
+    if (act.date === todayIso) {
+      todayWorkoutsCount += 1;
+    }
+    if (act.date >= weekStartIso && act.date <= weekEndIso) {
+      workoutsCount += 1;
+      movingSeconds += Math.max(0, act.movingTimeSeconds || 0);
+      distanceMeters += Math.max(0, act.distanceMeters || 0);
+    }
+  }
+
+  const activeMinutes = Math.round(movingSeconds / 60);
+  const distanceKm = Math.round((distanceMeters / 1000) * 10) / 10;
+  const workoutsPct = Math.min(
+    100,
+    Math.round((workoutsCount / Math.max(1, goals.weeklyWorkoutsTarget)) * 100)
+  );
+  const minutesPct = Math.min(
+    100,
+    Math.round((activeMinutes / Math.max(1, goals.weeklyMinutesTarget)) * 100)
+  );
+  const distancePct = Math.min(
+    100,
+    Math.round((distanceKm / Math.max(1, goals.weeklyDistanceKmTarget)) * 100)
+  );
+  const remainingWorkouts = Math.max(
+    0,
+    goals.weeklyWorkoutsTarget - workoutsCount
+  );
+
+  return {
+    weekStartIso,
+    workoutsCount,
+    activeMinutes,
+    distanceKm,
+    movedToday: todayWorkoutsCount > 0,
+    todayWorkoutsCount,
+    workoutsPct,
+    minutesPct,
+    distancePct,
+    remainingWorkouts,
+    goalHit: workoutsCount >= goals.weeklyWorkoutsTarget,
+  };
+}
+
+/**
+ * Counts consecutive completed weeks (plus current week if already hit)
+ * where the user met their weekly workout goal.
+ */
+export function getWeeklyGoalStreak(
+  activities: StravaActivity[],
+  weeklyTarget: number,
+  todayIso: string
+): number {
+  const safeTarget = Math.max(1, weeklyTarget);
+  const countsByWeek = new Map<string, number>();
+
+  for (const act of activities) {
+    const wk = getWeekStartIso(act.date);
+    countsByWeek.set(wk, (countsByWeek.get(wk) ?? 0) + 1);
+  }
+
+  const currentWeekStart = getWeekStartIso(todayIso);
+  let streak = 0;
+
+  // If current week already hit the goal, include it
+  if ((countsByWeek.get(currentWeekStart) ?? 0) >= safeTarget) {
+    streak += 1;
+  }
+
+  // Walk backwards through prior weeks
+  let cursor = shiftIsoDate(currentWeekStart, -7);
+  for (let i = 0; i < 52; i++) {
+    if ((countsByWeek.get(cursor) ?? 0) >= safeTarget) {
+      streak += 1;
+      cursor = shiftIsoDate(cursor, -7);
+    } else {
+      break;
+    }
+  }
+
+  return streak;
+}
+
+export interface HeatmapDay {
+  date: string;
+  minutes: number;
+  count: number;
+  level: 0 | 1 | 2 | 3;
+  isToday: boolean;
+  dayShort: string;
+}
+
+/**
+ * Returns the last 28 days aligned to Monday..Sunday for a clean 4x7 heatmap.
+ */
+export function getActivityHeatmapDays(
+  activities: StravaActivity[],
+  todayIso: string
+): HeatmapDay[] {
+  const currentWeekStart = getWeekStartIso(todayIso);
+  const startIso = shiftIsoDate(currentWeekStart, -21); // 4 full weeks Mon-Sun
+
+  const byDate = new Map<string, { minutes: number; count: number }>();
+  for (const act of activities) {
+    const prev = byDate.get(act.date) ?? { minutes: 0, count: 0 };
+    byDate.set(act.date, {
+      minutes: prev.minutes + Math.round((act.movingTimeSeconds || 0) / 60),
+      count: prev.count + 1,
+    });
+  }
+
+  const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const days: HeatmapDay[] = [];
+
+  for (let i = 0; i < 28; i++) {
+    const iso = shiftIsoDate(startIso, i);
+    const entry = byDate.get(iso) ?? { minutes: 0, count: 0 };
+    const level: 0 | 1 | 2 | 3 =
+      entry.minutes <= 0
+        ? 0
+        : entry.minutes < 35
+          ? 1
+          : entry.minutes < 65
+            ? 2
+            : 3;
+    const d = parseIsoDate(iso);
+    days.push({
+      date: iso,
+      minutes: entry.minutes,
+      count: entry.count,
+      level,
+      isToday: iso === todayIso,
+      dayShort: dayNames[d.getDay()] ?? "",
+    });
+  }
+
+  return days;
+}
+
+export interface MindBodyWeekPoint {
+  weekStartIso: string;
+  label: string;
+  studyHours: number;
+  activeHours: number;
+  isCurrentWeek: boolean;
+}
+
+export interface MindBodyBalanceSummary {
+  weeks: MindBodyWeekPoint[];
+  currentStudyHours: number;
+  currentActiveHours: number;
+  insight: string;
+}
+
+export function getMindBodyBalance(
+  focusSessions: FocusSession[],
+  activities: StravaActivity[],
+  todayIso: string,
+  weekCount = 4
+): MindBodyBalanceSummary {
+  const currentWeekStart = getWeekStartIso(todayIso);
+  const studyByWeek = new Map<string, number>();
+  const activeByWeek = new Map<string, number>();
+
+  for (const s of focusSessions) {
+    const wk = getWeekStartIso(s.date);
+    studyByWeek.set(wk, (studyByWeek.get(wk) ?? 0) + (s.durationSeconds || 0));
+  }
+
+  for (const a of activities) {
+    const wk = getWeekStartIso(a.date);
+    activeByWeek.set(
+      wk,
+      (activeByWeek.get(wk) ?? 0) + (a.movingTimeSeconds || 0)
+    );
+  }
+
+  const weeks: MindBodyWeekPoint[] = [];
+  for (let i = weekCount - 1; i >= 0; i--) {
+    const wkIso = shiftIsoDate(currentWeekStart, -7 * i);
+    const d = parseIsoDate(wkIso);
+    const label =
+      i === 0
+        ? "This wk"
+        : d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+    const studyHours =
+      Math.round(((studyByWeek.get(wkIso) ?? 0) / 3600) * 10) / 10;
+    const activeHours =
+      Math.round(((activeByWeek.get(wkIso) ?? 0) / 3600) * 10) / 10;
+    weeks.push({
+      weekStartIso: wkIso,
+      label,
+      studyHours,
+      activeHours,
+      isCurrentWeek: i === 0,
+    });
+  }
+
+  const current = weeks[weeks.length - 1];
+  const currentStudyHours = current?.studyHours ?? 0;
+  const currentActiveHours = current?.activeHours ?? 0;
+
+  let insight = "Log study & workouts this week to track your balance.";
+  if (currentStudyHours > 0 && currentActiveHours > 0) {
+    if (currentStudyHours >= 6 && currentActiveHours < 1) {
+      insight =
+        "Heavy study week with light movement — a quick workout could recharge your focus.";
+    } else if (currentActiveHours >= 2 && currentStudyHours >= 3) {
+      insight = "Strong mind + body rhythm this week. Keep the momentum going.";
+    } else {
+      insight = "Good start — both study and training are on the board this week.";
+    }
+  } else if (currentStudyHours > 0 && currentActiveHours === 0) {
+    insight =
+      "All brain, no movement yet this week — squeeze in a session to stay sharp.";
+  } else if (currentActiveHours > 0 && currentStudyHours === 0) {
+    insight =
+      "Training is locked in this week — pair it with a Focus session when ready.";
+  }
+
+  return {
+    weeks,
+    currentStudyHours,
+    currentActiveHours,
+    insight,
+  };
+}
+
+const FITNESS_KEYWORDS = [
+  "gym",
+  "workout",
+  "work out",
+  "run",
+  "running",
+  "jog",
+  "lift",
+  "lifting",
+  "weights",
+  "hevy",
+  "strava",
+  "cardio",
+  "exercise",
+  "train",
+  "training",
+  "swim",
+  "cycle",
+  "cycling",
+  "bike",
+  "hiit",
+  "leg day",
+  "push day",
+  "pull day",
+  "upper body",
+  "lower body",
+];
+
+/**
+ * Returns true if a Home reminder should auto-complete when a Strava workout is logged today.
+ */
+export function isFitnessReminder(reminder: HomeReminder): boolean {
+  if (reminder.autoCompleteOnWorkout) return true;
+  const hay = `${reminder.title} ${reminder.notes ?? ""}`.toLowerCase();
+  if (FITNESS_KEYWORDS.some((kw) => hay.includes(kw))) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Formats a concise fitness nudge for the morning Daily Briefing push notification.
+ */
+export function formatFitnessBriefingNudge(
+  activities: StravaActivity[],
+  goals: FitnessGoals,
+  todayIso: string
+): string | null {
+  if (activities.length === 0) return null;
+  const stats = getWeeklyFitnessStats(activities, todayIso, goals);
+  if (stats.goalHit) {
+    return `Fitness: ${stats.workoutsCount}/${goals.weeklyWorkoutsTarget} weekly goal hit!`;
+  }
+  return `Fitness: ${stats.remainingWorkouts} workout${
+    stats.remainingWorkouts === 1 ? "" : "s"
+  } left for your ${goals.weeklyWorkoutsTarget}/wk goal`;
+}
+
+/**
+ * Generates realistic sample Strava + Hevy-synced workouts over the past 3 weeks
+ * so the user can preview & tinker with the Fitness module before connecting OAuth.
+ */
+export function generateDemoActivities(todayIso: string): StravaActivity[] {
+  const templates: Array<{
+    offsetDays: number;
+    name: string;
+    sportType: string;
+    startTime: string;
+    durationMin: number;
+    distanceMeters: number;
+    elevation: number;
+    hr?: number;
+  }> = [
+    {
+      offsetDays: 0,
+      name: "Upper Body Push (Hevy)",
+      sportType: "WeightTraining",
+      startTime: "07:30",
+      durationMin: 54,
+      distanceMeters: 0,
+      elevation: 0,
+      hr: 132,
+    },
+    {
+      offsetDays: -1,
+      name: "Evening 5K Tempo Run",
+      sportType: "Run",
+      startTime: "17:45",
+      durationMin: 26,
+      distanceMeters: 5120,
+      elevation: 42,
+      hr: 164,
+    },
+    {
+      offsetDays: -3,
+      name: "Leg Day & Core (Hevy)",
+      sportType: "WeightTraining",
+      startTime: "16:15",
+      durationMin: 62,
+      distanceMeters: 0,
+      elevation: 0,
+      hr: 138,
+    },
+    {
+      offsetDays: -5,
+      name: "Morning Easy Run",
+      sportType: "Run",
+      startTime: "08:00",
+      durationMin: 38,
+      distanceMeters: 6450,
+      elevation: 58,
+      hr: 149,
+    },
+    {
+      offsetDays: -7,
+      name: "Pull Day — Back & Biceps (Hevy)",
+      sportType: "WeightTraining",
+      startTime: "18:00",
+      durationMin: 55,
+      distanceMeters: 0,
+      elevation: 0,
+      hr: 129,
+    },
+    {
+      offsetDays: -9,
+      name: "Sunday Long Ride",
+      sportType: "Ride",
+      startTime: "10:00",
+      durationMin: 74,
+      distanceMeters: 24800,
+      elevation: 215,
+      hr: 146,
+    },
+    {
+      offsetDays: -11,
+      name: "Campus 4K Shakeout",
+      sportType: "Run",
+      startTime: "07:45",
+      durationMin: 22,
+      distanceMeters: 4050,
+      elevation: 24,
+      hr: 152,
+    },
+    {
+      offsetDays: -13,
+      name: "Full Body Strength (Hevy)",
+      sportType: "WeightTraining",
+      startTime: "17:30",
+      durationMin: 58,
+      distanceMeters: 0,
+      elevation: 0,
+      hr: 134,
+    },
+    {
+      offsetDays: -15,
+      name: "Park Loop 5K",
+      sportType: "Run",
+      startTime: "18:10",
+      durationMin: 27,
+      distanceMeters: 5040,
+      elevation: 36,
+      hr: 161,
+    },
+    {
+      offsetDays: -17,
+      name: "Upper Body Hypertrophy (Hevy)",
+      sportType: "WeightTraining",
+      startTime: "16:40",
+      durationMin: 52,
+      distanceMeters: 0,
+      elevation: 0,
+      hr: 131,
+    },
+    {
+      offsetDays: -19,
+      name: "Recovery Walk",
+      sportType: "Walk",
+      startTime: "13:15",
+      durationMin: 34,
+      distanceMeters: 3100,
+      elevation: 18,
+      hr: 104,
+    },
+  ];
+
+  return templates.map((t, idx) => {
+    const date = shiftIsoDate(todayIso, t.offsetDays);
+    const [hStr, mStr] = t.startTime.split(":");
+    const startTotalMin = Number(hStr) * 60 + Number(mStr);
+    const endTotalMin = Math.min(23 * 60 + 55, startTotalMin + t.durationMin);
+    const endTime = `${String(Math.floor(endTotalMin / 60)).padStart(
+      2,
+      "0"
+    )}:${String(endTotalMin % 60).padStart(2, "0")}`;
+    return {
+      id: `demo-strava-${idx + 1}`,
+      name: t.name,
+      sportType: t.sportType,
+      date,
+      startTime: t.startTime,
+      endTime,
+      startDateIso: `${date}T${t.startTime}:00`,
+      movingTimeSeconds: t.durationMin * 60,
+      elapsedTimeSeconds: (t.durationMin + 4) * 60,
+      distanceMeters: t.distanceMeters,
+      totalElevationGain: t.elevation,
+      averageHeartrate: t.hr,
+      source: "demo" as const,
+    };
+  });
+}

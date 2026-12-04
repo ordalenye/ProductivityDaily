@@ -7,7 +7,7 @@ export interface AppModuleDefinition {
   name: string;
   tagline: string;
   description: string;
-  accent: "indigo" | "emerald" | "amber";
+  accent: "indigo" | "emerald" | "amber" | "orange";
 }
 
 /**
@@ -38,6 +38,14 @@ export const APP_MODULES: AppModuleDefinition[] = [
     description:
       "Stay on top of personal reminders, chores, bills, and repeating home tasks with daily alerts.",
     accent: "emerald",
+  },
+  {
+    key: "fitness",
+    name: "Fitness",
+    tagline: "Strava Sync · Goals · Balance",
+    description:
+      "Auto-sync Strava & Hevy workouts, track weekly goals and streaks, and balance training with study.",
+    accent: "orange",
   },
 ];
 

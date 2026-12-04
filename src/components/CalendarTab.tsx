@@ -2,6 +2,7 @@
 
 import { useMemo, useRef, useState } from "react";
 import {
+  Activity,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -11,13 +12,23 @@ import {
   User,
   X,
 } from "lucide-react";
-import type { AttendanceStatus, TimetableSession } from "@/types/timetable";
+import type {
+  AttendanceStatus,
+  StravaActivity,
+  TimetableSession,
+} from "@/types/timetable";
+import {
+  formatDistanceKm,
+  formatSportLabel,
+  formatWorkoutDuration,
+} from "@/lib/fitnessUtils";
 import { SESSION_TYPE_STYLES } from "./sessionStyles";
 
 type CalendarViewMode = "day" | "3day" | "week";
 
 interface CalendarTabProps {
   sessions: TimetableSession[];
+  fitnessActivities?: StravaActivity[];
   onSetStatus: (id: string, status: AttendanceStatus) => void;
 }
 
@@ -154,7 +165,11 @@ function layoutDayEvents(daySessions: TimetableSession[]): PositionedEvent[] {
   return result;
 }
 
-export function CalendarTab({ sessions, onSetStatus }: CalendarTabProps) {
+export function CalendarTab({
+  sessions,
+  fitnessActivities = [],
+  onSetStatus,
+}: CalendarTabProps) {
   const [viewMode, setViewMode] = useState<CalendarViewMode>("3day");
   const [anchorDate, setAnchorDate] = useState<Date>(() => {
     const d = new Date();
@@ -162,6 +177,9 @@ export function CalendarTab({ sessions, onSetStatus }: CalendarTabProps) {
     return d;
   });
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(
+    null
+  );
+  const [selectedWorkoutId, setSelectedWorkoutId] = useState<string | null>(
     null
   );
   const [swipeOffset, setSwipeOffset] = useState(0);
@@ -214,6 +232,17 @@ export function CalendarTab({ sessions, onSetStatus }: CalendarTabProps) {
     return map;
   }, [sessions, visibleIsoSet]);
 
+  const workoutsByDay = useMemo(() => {
+    const map = new Map<string, StravaActivity[]>();
+    for (const act of fitnessActivities) {
+      if (!visibleIsoSet.has(act.date)) continue;
+      const list = map.get(act.date) ?? [];
+      list.push(act);
+      map.set(act.date, list);
+    }
+    return map;
+  }, [fitnessActivities, visibleIsoSet]);
+
   // Dynamic time range (defaults to 08:00–20:00, expands if events occur earlier/later)
   const { startHour, endHour } = useMemo(() => {
     let minH = 8;
@@ -226,8 +255,16 @@ export function CalendarTab({ sessions, onSetStatus }: CalendarTabProps) {
         if (eh > maxH) maxH = Math.min(24, eh);
       }
     }
+    for (const list of workoutsByDay.values()) {
+      for (const act of list) {
+        const sh = Math.floor(parseMinutes(act.startTime) / 60);
+        const eh = Math.ceil(parseMinutes(act.endTime) / 60);
+        if (sh < minH) minH = Math.max(0, sh);
+        if (eh > maxH) maxH = Math.min(24, eh);
+      }
+    }
     return { startHour: minH, endHour: maxH };
-  }, [sessionsByDay]);
+  }, [sessionsByDay, workoutsByDay]);
 
   const hours = useMemo(
     () =>
@@ -238,6 +275,11 @@ export function CalendarTab({ sessions, onSetStatus }: CalendarTabProps) {
   const selectedSession = useMemo(
     () => sessions.find((s) => s.id === selectedSessionId) ?? null,
     [sessions, selectedSessionId]
+  );
+
+  const selectedWorkout = useMemo(
+    () => fitnessActivities.find((w) => w.id === selectedWorkoutId) ?? null,
+    [fitnessActivities, selectedWorkoutId]
   );
 
   const stepDays = (direction: -1 | 1) => {
@@ -612,6 +654,56 @@ export function CalendarTab({ sessions, onSetStatus }: CalendarTabProps) {
                       </button>
                     );
                   })}
+
+                  {/* Strava Workout overlay blocks */}
+                  {(workoutsByDay.get(iso) ?? []).map((act) => {
+                    const startMin = parseMinutes(act.startTime);
+                    const rawEnd = parseMinutes(act.endTime);
+                    const endMin = rawEnd > startMin ? rawEnd : startMin + 35;
+                    const topPx =
+                      ((startMin - startHour * 60) / 60) * hourRowHeight;
+                    const heightPx = Math.max(
+                      24,
+                      ((endMin - startMin) / 60) * hourRowHeight - 2
+                    );
+
+                    return (
+                      <button
+                        key={act.id}
+                        type="button"
+                        onClick={() => {
+                          if (suppressClickRef.current) return;
+                          setSelectedWorkoutId(act.id);
+                        }}
+                        style={{
+                          top: `${topPx + 1}px`,
+                          height: `${heightPx}px`,
+                          left: "2px",
+                          width: "calc(100% - 4px)",
+                        }}
+                        className="absolute z-10 flex overflow-hidden rounded-lg border border-orange-400/50 bg-orange-500/20 text-left text-orange-50 transition active:scale-[0.98] hover:bg-orange-500/30"
+                      >
+                        <span
+                          className="w-1 shrink-0 bg-orange-400"
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0 flex-1 px-1.5 py-1">
+                          <p className="flex items-center gap-1 truncate text-[10px] font-bold leading-tight">
+                            <Activity className="h-2.5 w-2.5 shrink-0 text-orange-300" />
+                            <span className="truncate">{act.name}</span>
+                          </p>
+                          {heightPx >= 36 && (
+                            <p className="mt-0.5 truncate text-[9px] tabular-nums opacity-80">
+                              {formatWorkoutDuration(act.movingTimeSeconds)}
+                              {act.distanceMeters > 0
+                                ? ` · ${formatDistanceKm(act.distanceMeters)}`
+                                : ""}
+                            </p>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               );
             })}
@@ -743,11 +835,69 @@ export function CalendarTab({ sessions, onSetStatus }: CalendarTabProps) {
     </div>
   );
 
+  const workoutModal = selectedWorkout && (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 backdrop-blur-sm sm:items-center"
+      onClick={() => setSelectedWorkoutId(null)}
+    >
+      <div
+        className="w-full max-w-sm rounded-3xl border border-orange-400/30 bg-zinc-900 p-5 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <span className="inline-flex items-center gap-1 rounded-full border border-orange-400/30 bg-orange-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-orange-200">
+              <Activity className="h-3 w-3" />
+              {formatSportLabel(selectedWorkout.sportType)}
+            </span>
+            <h3 className="mt-2 text-base font-semibold text-zinc-50">
+              {selectedWorkout.name}
+            </h3>
+            <p className="mt-0.5 text-xs text-zinc-400 tabular-nums">
+              {selectedWorkout.date} · {selectedWorkout.startTime}–
+              {selectedWorkout.endTime}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSelectedWorkoutId(null)}
+            aria-label="Close workout details"
+            className="rounded-xl p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="mt-4 grid grid-cols-2 gap-2">
+          <div className="rounded-xl border border-white/10 bg-zinc-950/70 p-3">
+            <p className="text-[10px] uppercase tracking-wider text-zinc-500">
+              Duration
+            </p>
+            <p className="mt-1 text-sm font-bold text-zinc-100 tabular-nums">
+              {formatWorkoutDuration(selectedWorkout.movingTimeSeconds)}
+            </p>
+          </div>
+          {selectedWorkout.distanceMeters > 0 && (
+            <div className="rounded-xl border border-white/10 bg-zinc-950/70 p-3">
+              <p className="text-[10px] uppercase tracking-wider text-zinc-500">
+                Distance
+              </p>
+              <p className="mt-1 text-sm font-bold text-zinc-100 tabular-nums">
+                {formatDistanceKm(selectedWorkout.distanceMeters)}
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
   return (
     <div className="flex h-[calc(100dvh-7.5rem)] flex-col gap-3">
       {calendarControls}
       {timeGrid}
       {detailModal}
+      {workoutModal}
     </div>
   );
 }

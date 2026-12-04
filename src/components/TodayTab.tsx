@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import {
+  Activity,
   Bell,
   BellRing,
   Check,
@@ -14,17 +15,27 @@ import {
   User,
   X,
 } from "lucide-react";
-import type { AttendanceStatus, TimetableSession } from "@/types/timetable";
+import type {
+  AttendanceStatus,
+  StravaActivity,
+  TimetableSession,
+} from "@/types/timetable";
 import type { PWAState } from "@/hooks/usePWA";
 import {
   formatLongDate,
   formatShortDate,
   getRelativeDateISO,
 } from "@/lib/dateUtils";
+import {
+  formatDistanceKm,
+  formatSportLabel,
+  formatWorkoutDuration,
+} from "@/lib/fitnessUtils";
 import { SESSION_TYPE_STYLES } from "./sessionStyles";
 
 interface TodayTabProps {
   sessions: TimetableSession[];
+  fitnessActivities?: StravaActivity[];
   onSetStatus: (id: string, status: AttendanceStatus) => void;
   pwa: PWAState;
   devMode: boolean;
@@ -32,6 +43,7 @@ interface TodayTabProps {
 
 export function TodayTab({
   sessions,
+  fitnessActivities = [],
   onSetStatus,
   pwa,
   devMode,
@@ -48,6 +60,10 @@ export function TodayTab({
 
   const daySessions = [...sessions]
     .filter((s) => s.date === selectedISO)
+    .sort((a, b) => a.startTime.localeCompare(b.startTime));
+
+  const dayWorkouts = [...fitnessActivities]
+    .filter((a) => a.date === selectedISO)
     .sort((a, b) => a.startTime.localeCompare(b.startTime));
 
   const loggedCount = daySessions.filter(
@@ -329,6 +345,43 @@ export function TodayTab({
           })
         )}
       </section>
+
+      {/* Strava Workouts Completed on Selected Day */}
+      {dayWorkouts.length > 0 && (
+        <section className="space-y-2.5">
+          <h2 className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-orange-400">
+            <Activity className="h-3.5 w-3.5" />
+            Workouts Logged ({dayWorkouts.length})
+          </h2>
+          {dayWorkouts.map((act) => {
+            const dist = formatDistanceKm(act.distanceMeters);
+            return (
+              <article
+                key={act.id}
+                className="flex items-center justify-between gap-3 rounded-2xl border border-orange-400/25 bg-gradient-to-r from-orange-500/[0.11] via-zinc-900/90 to-zinc-900/90 p-3.5"
+              >
+                <div className="min-w-0">
+                  <p className="text-[11px] font-medium text-orange-300 tabular-nums">
+                    {act.startTime}–{act.endTime} ·{" "}
+                    {formatSportLabel(act.sportType)}
+                  </p>
+                  <h3 className="mt-0.5 truncate text-sm font-semibold text-zinc-100">
+                    {act.name}
+                  </h3>
+                </div>
+                <div className="shrink-0 text-right text-xs font-semibold text-zinc-200 tabular-nums">
+                  <p>{formatWorkoutDuration(act.movingTimeSeconds)}</p>
+                  {dist && (
+                    <p className="text-[11px] font-medium text-zinc-400">
+                      {dist}
+                    </p>
+                  )}
+                </div>
+              </article>
+            );
+          })}
+        </section>
+      )}
     </div>
   );
 }

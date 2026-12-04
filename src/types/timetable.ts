@@ -7,7 +7,7 @@ export type AttendanceStatus =
   | "caught_up"
   | "binned";
 
-export type AppModuleKey = "hub" | "university" | "home" | "focus";
+export type AppModuleKey = "hub" | "university" | "home" | "focus" | "fitness";
 
 export type TabKey =
   | "today"
@@ -56,6 +56,8 @@ export interface HomeReminder {
   repeatIntervalDays?: number;
   /** Whether daily push notifications should include this reminder when due/overdue */
   notificationsEnabled: boolean;
+  /** When true, automatically mark done if a Strava workout is logged that day */
+  autoCompleteOnWorkout?: boolean;
   completed: boolean;
   completedAt?: string;
   createdAt: string;
@@ -130,12 +132,51 @@ export interface StoredPushSubscription {
   };
 }
 
+export interface StravaActivity {
+  id: string;
+  stravaId?: number;
+  name: string;
+  sportType: string;
+  /** Local YYYY-MM-DD date of the workout */
+  date: string;
+  /** Local 24h HH:MM start time */
+  startTime: string;
+  /** Local 24h HH:MM end time */
+  endTime: string;
+  startDateIso: string;
+  movingTimeSeconds: number;
+  elapsedTimeSeconds: number;
+  distanceMeters: number;
+  totalElevationGain: number;
+  averageHeartrate?: number;
+  calories?: number;
+  source: "strava" | "demo";
+}
+
+export interface FitnessGoals {
+  weeklyWorkoutsTarget: number;
+  weeklyMinutesTarget: number;
+  weeklyDistanceKmTarget: number;
+  autoCompleteHomeReminders: boolean;
+}
+
+export interface StravaConnectionPublic {
+  connected: boolean;
+  athleteId?: number;
+  athleteName?: string;
+  athleteAvatar?: string;
+  connectedAt?: string;
+  lastSyncedAt?: string | null;
+}
+
 export interface UserSettingsDoc {
   icsUrl: string;
   lastSyncedAt: string | null;
   morningNotificationsEnabled: boolean;
   pushSubscription: StoredPushSubscription | null;
   assessmentCountdownUnit?: CountdownUnit;
+  fitnessGoals?: FitnessGoals;
+  strava?: StravaConnectionPublic;
   updatedAt: string;
 }
 

@@ -1,0 +1,778 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import {
+  Activity,
+  Bike,
+  Check,
+  Clock,
+  Dumbbell,
+  Flame,
+  Footprints,
+  Heart,
+  Link2,
+  Mountain,
+  RefreshCw,
+  SlidersHorizontal,
+  Sparkles,
+  Target,
+  Trash2,
+  Unlink,
+  X,
+} from "lucide-react";
+import type {
+  FitnessGoals,
+  FocusSession,
+  StravaActivity,
+  StravaConnectionPublic,
+} from "@/types/timetable";
+import { formatShortDate, getRelativeDateISO } from "@/lib/dateUtils";
+import {
+  classifySport,
+  formatDistanceKm,
+  formatPace,
+  formatSportLabel,
+  formatWorkoutDuration,
+  getActivityHeatmapDays,
+  getMindBodyBalance,
+  getWeeklyFitnessStats,
+  getWeeklyGoalStreak,
+  type SportCategory,
+} from "@/lib/fitnessUtils";
+
+interface FitnessModuleProps {
+  activities: StravaActivity[];
+  focusSessions: FocusSession[];
+  goals: FitnessGoals;
+  strava: StravaConnectionPublic | null;
+  syncing: boolean;
+  connecting: boolean;
+  onConnectStrava: () => Promise<void>;
+  onSyncStrava: () => Promise<void>;
+  onDisconnectStrava: () => Promise<void>;
+  onSaveGoals: (next: FitnessGoals) => void;
+  onLoadDemoActivities: () => void;
+  onClearDemoActivities: () => void;
+}
+
+type SportFilter = "all" | SportCategory;
+
+function SportIcon({
+  category,
+  className = "h-4 w-4",
+}: {
+  category: SportCategory;
+  className?: string;
+}) {
+  switch (category) {
+    case "gym":
+      return <Dumbbell className={className} />;
+    case "ride":
+      return <Bike className={className} />;
+    case "walk":
+      return <Footprints className={className} />;
+    case "run":
+      return <Activity className={className} />;
+    default:
+      return <Flame className={className} />;
+  }
+}
+
+export function FitnessModule({
+  activities,
+  focusSessions,
+  goals,
+  strava,
+  syncing,
+  connecting,
+  onConnectStrava,
+  onSyncStrava,
+  onDisconnectStrava,
+  onSaveGoals,
+  onLoadDemoActivities,
+  onClearDemoActivities,
+}: FitnessModuleProps) {
+  const todayIso = getRelativeDateISO(0);
+  const [sportFilter, setSportFilter] = useState<SportFilter>("all");
+  const [editingGoals, setEditingGoals] = useState(false);
+  const [draftGoals, setDraftGoals] = useState<FitnessGoals>(goals);
+  const [showSetupHelp, setShowSetupHelp] = useState(false);
+
+  const isConnected = Boolean(strava?.connected);
+  const hasDemoData = useMemo(
+    () => activities.some((a) => a.source === "demo"),
+    [activities]
+  );
+
+  const weeklyStats = useMemo(
+    () => getWeeklyFitnessStats(activities, todayIso, goals),
+    [activities, todayIso, goals]
+  );
+
+  const weekStreak = useMemo(
+    () => getWeeklyGoalStreak(activities, goals.weeklyWorkoutsTarget, todayIso),
+    [activities, goals.weeklyWorkoutsTarget, todayIso]
+  );
+
+  const heatmapDays = useMemo(
+    () => getActivityHeatmapDays(activities, todayIso),
+    [activities, todayIso]
+  );
+
+  const balance = useMemo(
+    () => getMindBodyBalance(focusSessions, activities, todayIso, 4),
+    [focusSessions, activities, todayIso]
+  );
+
+  const maxBalanceHours = useMemo(() => {
+    let maxVal = 1;
+    for (const w of balance.weeks) {
+      maxVal = Math.max(maxVal, w.studyHours, w.activeHours);
+    }
+    return maxVal;
+  }, [balance.weeks]);
+
+  const filteredActivities = useMemo(() => {
+    if (sportFilter === "all") return activities;
+    return activities.filter((a) => classifySport(a.sportType) === sportFilter);
+  }, [activities, sportFilter]);
+
+  const openGoalEditor = () => {
+    setDraftGoals(goals);
+    setEditingGoals(true);
+  };
+
+  const handleSaveGoalsSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSaveGoals({
+      weeklyWorkoutsTarget: Math.max(1, Math.min(21, draftGoals.weeklyWorkoutsTarget || 4)),
+      weeklyMinutesTarget: Math.max(15, Math.min(2000, draftGoals.weeklyMinutesTarget || 150)),
+      weeklyDistanceKmTarget: Math.max(1, Math.min(500, draftGoals.weeklyDistanceKmTarget || 15)),
+      autoCompleteHomeReminders: draftGoals.autoCompleteHomeReminders,
+    });
+    setEditingGoals(false);
+  };
+
+  const lastSyncedLabel = useMemo(() => {
+    if (!strava?.lastSyncedAt) return null;
+    const d = new Date(strava.lastSyncedAt);
+    if (Number.isNaN(d.getTime())) return strava.lastSyncedAt;
+    return d.toLocaleTimeString("en-GB", {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }, [strava?.lastSyncedAt]);
+
+  return (
+    <div className="space-y-5 pb-6">
+      {/* Header */}
+      <header className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-xs font-medium uppercase tracking-wider text-orange-400">
+            Strava · Hevy Sync
+          </p>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-zinc-50">
+            Fitness
+          </h1>
+          <p className="mt-0.5 text-xs text-zinc-400">
+            Auto-tracked workouts, weekly goals &amp; mind-body balance.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={openGoalEditor}
+          aria-label="Edit fitness goals"
+          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/10 bg-zinc-900/90 px-3 text-xs font-semibold text-zinc-300 transition active:scale-95 hover:border-orange-400/35 hover:text-zinc-50"
+        >
+          <SlidersHorizontal className="h-3.5 w-3.5 text-orange-400" />
+          Goals
+        </button>
+      </header>
+
+      {/* Strava Connection Card */}
+      <section className="rounded-2xl border border-orange-400/25 bg-gradient-to-br from-orange-500/[0.12] via-zinc-900/95 to-zinc-900/95 p-4 shadow-lg shadow-black/25">
+        {isConnected ? (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-orange-400/30 bg-orange-500/20 text-orange-300">
+                  <Activity className="h-5 w-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                    <p className="truncate text-sm font-semibold text-zinc-50">
+                      {strava?.athleteName || "Strava Connected"}
+                    </p>
+                  </div>
+                  <p className="text-[11px] text-zinc-400">
+                    {lastSyncedLabel
+                      ? `Last synced at ${lastSyncedLabel}`
+                      : "Connected · ready to sync"}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onSyncStrava()}
+                  disabled={syncing}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-orange-500 px-3 text-xs font-semibold text-white shadow-sm shadow-orange-500/25 transition active:scale-95 hover:bg-orange-400 disabled:opacity-60"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`}
+                  />
+                  {syncing ? "Syncing" : "Sync"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDisconnectStrava()}
+                  aria-label="Disconnect Strava"
+                  title="Disconnect Strava"
+                  className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-zinc-950/70 text-zinc-400 transition active:scale-95 hover:border-rose-400/35 hover:text-rose-300"
+                >
+                  <Unlink className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-orange-400/30 bg-orange-500/20 text-orange-300">
+                <Link2 className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2 className="text-sm font-semibold text-zinc-50">
+                  Connect your Strava account
+                </h2>
+                <p className="mt-0.5 text-xs leading-relaxed text-zinc-400">
+                  Sync runs, rides, and Hevy gym sessions automatically. One tap
+                  to link — no manual logging.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onConnectStrava()}
+                disabled={connecting}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-orange-500 px-3.5 text-xs font-semibold text-white shadow-sm shadow-orange-500/30 transition active:scale-95 hover:bg-orange-400 disabled:opacity-60"
+              >
+                <Activity className="h-3.5 w-3.5" />
+                {connecting ? "Opening Strava..." : "Connect with Strava"}
+              </button>
+
+              {hasDemoData ? (
+                <button
+                  type="button"
+                  onClick={onClearDemoActivities}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/10 bg-zinc-950/70 px-3 text-xs font-medium text-zinc-300 transition active:scale-95 hover:border-rose-400/30 hover:text-rose-300"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Clear Sample Data
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onLoadDemoActivities}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-orange-400/30 bg-orange-500/10 px-3 text-xs font-semibold text-orange-200 transition active:scale-95 hover:bg-orange-500/20"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Load Sample Workouts
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowSetupHelp((v) => !v)}
+                className="ml-auto text-[11px] font-medium text-zinc-400 underline decoration-zinc-600 underline-offset-2 hover:text-zinc-200"
+              >
+                {showSetupHelp ? "Hide setup" : "API setup"}
+              </button>
+            </div>
+
+            {showSetupHelp && (
+              <div className="rounded-xl border border-white/10 bg-zinc-950/80 p-3 text-[11px] leading-relaxed text-zinc-400">
+                <p className="font-semibold text-zinc-200">
+                  Strava API Setup (.env.local / Vercel)
+                </p>
+                <ol className="mt-1.5 list-decimal space-y-1 pl-4">
+                  <li>
+                    Create an app at{" "}
+                    <span className="text-orange-300">
+                      strava.com/settings/api
+                    </span>
+                    .
+                  </li>
+                  <li>
+                    Set <code className="text-zinc-200">STRAVA_CLIENT_ID</code>{" "}
+                    and{" "}
+                    <code className="text-zinc-200">STRAVA_CLIENT_SECRET</code>.
+                  </li>
+                  <li>
+                    Optional webhooks: set{" "}
+                    <code className="text-zinc-200">
+                      STRAVA_WEBHOOK_VERIFY_TOKEN
+                    </code>{" "}
+                    pointing to{" "}
+                    <code className="text-zinc-200">/api/strava/webhook</code>.
+                  </li>
+                </ol>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Inline Goal Editor */}
+      {editingGoals && (
+        <form
+          onSubmit={handleSaveGoalsSubmit}
+          className="space-y-3 rounded-2xl border border-orange-400/30 bg-zinc-900/95 p-4 shadow-xl"
+        >
+          <div className="flex items-center justify-between">
+            <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold text-zinc-100">
+              <Target className="h-4 w-4 text-orange-400" />
+              Weekly Fitness Goals
+            </h2>
+            <button
+              type="button"
+              onClick={() => setEditingGoals(false)}
+              aria-label="Close goal editor"
+              className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            <label className="space-y-1">
+              <span className="block text-[11px] font-medium text-zinc-400">
+                Workouts / wk
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={21}
+                value={draftGoals.weeklyWorkoutsTarget}
+                onChange={(e) =>
+                  setDraftGoals((prev) => ({
+                    ...prev,
+                    weeklyWorkoutsTarget: Number(e.target.value) || 1,
+                  }))
+                }
+                className="w-full rounded-xl border border-white/10 bg-zinc-950 px-2.5 py-2 text-sm font-semibold text-zinc-100 focus:border-orange-400/50 focus:outline-none"
+              />
+            </label>
+
+            <label className="space-y-1">
+              <span className="block text-[11px] font-medium text-zinc-400">
+                Active mins / wk
+              </span>
+              <input
+                type="number"
+                min={15}
+                max={2000}
+                step={15}
+                value={draftGoals.weeklyMinutesTarget}
+                onChange={(e) =>
+                  setDraftGoals((prev) => ({
+                    ...prev,
+                    weeklyMinutesTarget: Number(e.target.value) || 15,
+                  }))
+                }
+                className="w-full rounded-xl border border-white/10 bg-zinc-950 px-2.5 py-2 text-sm font-semibold text-zinc-100 focus:border-orange-400/50 focus:outline-none"
+              />
+            </label>
+
+            <label className="space-y-1">
+              <span className="block text-[11px] font-medium text-zinc-400">
+                Distance km / wk
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={500}
+                value={draftGoals.weeklyDistanceKmTarget}
+                onChange={(e) =>
+                  setDraftGoals((prev) => ({
+                    ...prev,
+                    weeklyDistanceKmTarget: Number(e.target.value) || 1,
+                  }))
+                }
+                className="w-full rounded-xl border border-white/10 bg-zinc-950 px-2.5 py-2 text-sm font-semibold text-zinc-100 focus:border-orange-400/50 focus:outline-none"
+              />
+            </label>
+          </div>
+
+          <label className="flex items-start gap-2.5 rounded-xl border border-white/10 bg-zinc-950/70 p-2.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={draftGoals.autoCompleteHomeReminders}
+              onChange={(e) =>
+                setDraftGoals((prev) => ({
+                  ...prev,
+                  autoCompleteHomeReminders: e.target.checked,
+                }))
+              }
+              className="mt-0.5 h-4 w-4 rounded border-white/20 bg-zinc-900 accent-orange-500"
+            />
+            <span className="text-xs leading-snug text-zinc-300">
+              <strong className="font-semibold text-zinc-100">
+                Auto-complete Home fitness reminders
+              </strong>
+              <span className="block text-[11px] text-zinc-400">
+                Checks off matching gym/run/workout reminders due today when a
+                Strava activity syncs.
+              </span>
+            </span>
+          </label>
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setEditingGoals(false)}
+              className="rounded-xl border border-white/10 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1 rounded-xl bg-orange-500 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-orange-400"
+            >
+              <Check className="h-3.5 w-3.5" />
+              Save Goals
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Weekly Goals & Streaks Card */}
+      <section className="rounded-2xl border border-white/10 bg-zinc-900/80 p-4 space-y-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+            <Target className="h-3.5 w-3.5 text-orange-400" />
+            This Week&apos;s Goals
+          </h2>
+          <div className="flex items-center gap-1.5">
+            {weeklyStats.movedToday && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
+                <Check className="h-3 w-3" />
+                Moved today
+              </span>
+            )}
+            <span className="inline-flex items-center gap-1 rounded-full border border-orange-400/30 bg-orange-500/15 px-2 py-0.5 text-[10px] font-semibold text-orange-200 tabular-nums">
+              <Flame className="h-3 w-3 text-orange-400" />
+              {weekStreak} wk streak
+            </span>
+          </div>
+        </div>
+
+        <div className="space-y-3">
+          {/* Workouts Goal */}
+          <div>
+            <div className="flex items-baseline justify-between text-xs">
+              <span className="font-medium text-zinc-300">Workouts</span>
+              <span className="font-semibold text-zinc-100 tabular-nums">
+                {weeklyStats.workoutsCount}{" "}
+                <span className="font-normal text-zinc-500">
+                  / {goals.weeklyWorkoutsTarget}
+                </span>
+              </span>
+            </div>
+            <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-zinc-800">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-orange-500 to-amber-400 transition-all duration-500"
+                style={{ width: `${weeklyStats.workoutsPct}%` }}
+              />
+            </div>
+          </div>
+
+          {/* Active Minutes Goal */}
+          <div>
+            <div className="flex items-baseline justify-between text-xs">
+              <span className="font-medium text-zinc-300">Active Time</span>
+              <span className="font-semibold text-zinc-100 tabular-nums">
+                {weeklyStats.activeMinutes}m{" "}
+                <span className="font-normal text-zinc-500">
+                  / {goals.weeklyMinutesTarget}m
+                </span>
+              </span>
+            </div>
+            <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-zinc-800">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-rose-500 to-orange-400 transition-all duration-500"
+                style={{ width: `${weeklyStats.minutesPct}%` }}
+              />
+            </div>
+          </div>
+
+          {/* Distance Goal */}
+          <div>
+            <div className="flex items-baseline justify-between text-xs">
+              <span className="font-medium text-zinc-300">Distance</span>
+              <span className="font-semibold text-zinc-100 tabular-nums">
+                {weeklyStats.distanceKm.toFixed(1)} km{" "}
+                <span className="font-normal text-zinc-500">
+                  / {goals.weeklyDistanceKmTarget} km
+                </span>
+              </span>
+            </div>
+            <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-zinc-800">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-amber-500 to-yellow-400 transition-all duration-500"
+                style={{ width: `${weeklyStats.distancePct}%` }}
+              />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 28-Day Activity Heatmap */}
+      <section className="rounded-2xl border border-white/10 bg-zinc-900/80 p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+            Last 4 Weeks
+          </h2>
+          <div className="flex items-center gap-1 text-[10px] text-zinc-500">
+            <span>Rest</span>
+            <span className="h-2.5 w-2.5 rounded-[3px] bg-zinc-800" />
+            <span className="h-2.5 w-2.5 rounded-[3px] bg-orange-500/35" />
+            <span className="h-2.5 w-2.5 rounded-[3px] bg-orange-500/70" />
+            <span className="h-2.5 w-2.5 rounded-[3px] bg-orange-400" />
+            <span>Hard</span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-7 gap-1.5 text-center">
+          {["M", "T", "W", "T", "F", "S", "S"].map((d, idx) => (
+            <span
+              key={idx}
+              className="text-[10px] font-medium text-zinc-500"
+            >
+              {d}
+            </span>
+          ))}
+          {heatmapDays.map((day) => {
+            const bg =
+              day.level === 0
+                ? "bg-zinc-800/80"
+                : day.level === 1
+                  ? "bg-orange-500/35 border border-orange-400/25"
+                  : day.level === 2
+                    ? "bg-orange-500/70 border border-orange-400/40"
+                    : "bg-orange-400 border border-orange-300/60";
+            return (
+              <div
+                key={day.date}
+                title={`${formatShortDate(day.date)}: ${
+                  day.count > 0
+                    ? `${day.count} workout${day.count === 1 ? "" : "s"} (${day.minutes}m)`
+                    : "Rest day"
+                }`}
+                className={`flex h-7 items-center justify-center rounded-lg text-[10px] font-semibold tabular-nums transition ${bg} ${
+                  day.isToday ? "ring-2 ring-zinc-100/80 ring-offset-1 ring-offset-zinc-900" : ""
+                } ${day.level >= 2 ? "text-zinc-950" : "text-zinc-400"}`}
+              >
+                {day.count > 0 ? day.minutes : ""}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Mind + Body Balance Card */}
+      <section className="rounded-2xl border border-white/10 bg-zinc-900/80 p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+            Mind + Body Balance
+          </h2>
+          <div className="flex items-center gap-3 text-[10px] font-medium text-zinc-400">
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-amber-400" />
+              Study
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-orange-500" />
+              Active
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-4 gap-2 pt-1">
+          {balance.weeks.map((wk) => {
+            const studyPct = Math.round((wk.studyHours / maxBalanceHours) * 100);
+            const activePct = Math.round(
+              (wk.activeHours / maxBalanceHours) * 100
+            );
+            return (
+              <div
+                key={wk.weekStartIso}
+                className={`flex flex-col items-center rounded-xl border p-2 ${
+                  wk.isCurrentWeek
+                    ? "border-orange-400/25 bg-zinc-950/80"
+                    : "border-white/[0.06] bg-zinc-950/40"
+                }`}
+              >
+                <div className="flex h-20 w-full items-end justify-center gap-1.5">
+                  <div className="flex h-full w-4 flex-col justify-end">
+                    <div
+                      className="w-full rounded-t-md bg-amber-400/90 transition-all"
+                      style={{
+                        height: `${Math.max(wk.studyHours > 0 ? 10 : 3, studyPct)}%`,
+                      }}
+                      title={`Study: ${wk.studyHours}h`}
+                    />
+                  </div>
+                  <div className="flex h-full w-4 flex-col justify-end">
+                    <div
+                      className="w-full rounded-t-md bg-orange-500 transition-all"
+                      style={{
+                        height: `${Math.max(wk.activeHours > 0 ? 10 : 3, activePct)}%`,
+                      }}
+                      title={`Active: ${wk.activeHours}h`}
+                    />
+                  </div>
+                </div>
+                <p className="mt-2 text-[10px] font-semibold text-zinc-300">
+                  {wk.label}
+                </p>
+                <p className="text-[9px] text-zinc-500 tabular-nums">
+                  {wk.studyHours}h · {wk.activeHours}h
+                </p>
+              </div>
+            );
+          })}
+        </div>
+
+        <p className="rounded-xl border border-white/[0.06] bg-zinc-950/60 px-3 py-2 text-[11px] leading-relaxed text-zinc-300">
+          {balance.insight}
+        </p>
+      </section>
+
+      {/* Recent Activities */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+            Recent Workouts ({filteredActivities.length})
+          </h2>
+        </div>
+
+        {/* Sport filter pills */}
+        <div className="flex gap-1.5 overflow-x-auto pb-1">
+          {(
+            [
+              { key: "all", label: "All" },
+              { key: "run", label: "Runs" },
+              { key: "gym", label: "Gym / Hevy" },
+              { key: "ride", label: "Rides" },
+              { key: "walk", label: "Walks" },
+              { key: "other", label: "Other" },
+            ] as { key: SportFilter; label: string }[]
+          ).map((tab) => {
+            const active = sportFilter === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setSportFilter(tab.key)}
+                className={`shrink-0 rounded-xl border px-3 py-1.5 text-xs font-semibold transition active:scale-95 ${
+                  active
+                    ? "border-orange-400/40 bg-orange-500/20 text-orange-200"
+                    : "border-white/10 bg-zinc-900/80 text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {filteredActivities.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-white/10 bg-zinc-900/40 px-4 py-8 text-center">
+            <Activity className="mx-auto h-7 w-7 text-zinc-600" />
+            <p className="mt-2 text-sm font-medium text-zinc-300">
+              No workouts yet
+            </p>
+            <p className="mt-1 text-xs text-zinc-500">
+              Connect Strava above or load sample workouts to preview your
+              activity feed, heatmap, and calendar overlay.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {filteredActivities.slice(0, 25).map((act) => {
+              const cat = classifySport(act.sportType);
+              const distLabel = formatDistanceKm(act.distanceMeters);
+              const paceLabel =
+                cat === "run" || cat === "walk"
+                  ? formatPace(act.distanceMeters, act.movingTimeSeconds)
+                  : null;
+
+              return (
+                <article
+                  key={act.id}
+                  className="rounded-2xl border border-white/10 bg-zinc-900/80 p-3.5 transition hover:border-orange-400/25"
+                >
+                  <div className="flex items-start gap-3">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-orange-400/25 bg-orange-500/15 text-orange-300">
+                      <SportIcon category={cat} className="h-5 w-5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <h3 className="truncate text-sm font-semibold text-zinc-100">
+                          {act.name}
+                        </h3>
+                        <span className="shrink-0 rounded-md border border-white/10 bg-zinc-950/70 px-1.5 py-0.5 text-[10px] font-medium text-zinc-400">
+                          {act.source === "demo"
+                            ? "Sample"
+                            : formatSportLabel(act.sportType)}
+                        </span>
+                      </div>
+
+                      <p className="mt-0.5 text-[11px] text-zinc-400">
+                        {formatShortDate(act.date)} · {act.startTime}–{act.endTime}
+                      </p>
+
+                      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-medium text-zinc-300 tabular-nums">
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="h-3 w-3 text-orange-400" />
+                          {formatWorkoutDuration(act.movingTimeSeconds)}
+                        </span>
+                        {distLabel && (
+                          <span className="inline-flex items-center gap-1">
+                            <Activity className="h-3 w-3 text-amber-400" />
+                            {distLabel}
+                          </span>
+                        )}
+                        {paceLabel && (
+                          <span className="text-zinc-400">{paceLabel}</span>
+                        )}
+                        {act.totalElevationGain > 0 && (
+                          <span className="inline-flex items-center gap-1 text-zinc-400">
+                            <Mountain className="h-3 w-3" />
+                            {Math.round(act.totalElevationGain)}m
+                          </span>
+                        )}
+                        {act.averageHeartrate && (
+                          <span className="inline-flex items-center gap-1 text-rose-300">
+                            <Heart className="h-3 w-3" />
+                            {act.averageHeartrate} bpm
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

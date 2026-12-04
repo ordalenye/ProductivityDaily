@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import {
+  Activity,
   Bell,
   BellOff,
   BellRing,
@@ -37,6 +38,7 @@ export interface HomeReminderDraft {
   priority: ReminderPriority;
   repeatIntervalDays: number;
   notificationsEnabled: boolean;
+  autoCompleteOnWorkout: boolean;
 }
 
 interface HomeModuleProps {
@@ -70,6 +72,7 @@ function createEmptyDraft(): HomeReminderDraft {
     priority: "normal",
     repeatIntervalDays: 0,
     notificationsEnabled: true,
+    autoCompleteOnWorkout: false,
   };
 }
 
@@ -153,6 +156,7 @@ export function HomeModule({
       priority: "normal",
       repeatIntervalDays: 0,
       notificationsEnabled: true,
+      autoCompleteOnWorkout: false,
     });
     setQuickTitle("");
     if (filter === "done" || filter === "upcoming") {
@@ -180,6 +184,7 @@ export function HomeModule({
       priority: reminder.priority,
       repeatIntervalDays: reminder.repeatIntervalDays ?? 0,
       notificationsEnabled: reminder.notificationsEnabled ?? true,
+      autoCompleteOnWorkout: Boolean(reminder.autoCompleteOnWorkout),
     });
     setFormError(null);
     setFormOpen(true);
@@ -554,6 +559,25 @@ export function HomeModule({
                 }))
               }
               className="h-4 w-4 rounded border-white/20 bg-zinc-900 accent-emerald-500"
+            />
+          </label>
+
+          {/* Auto-complete on Strava workout toggle */}
+          <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-white/10 bg-zinc-950/70 p-3">
+            <span className="inline-flex items-center gap-2 text-xs font-semibold text-zinc-200">
+              <Activity className="h-4 w-4 text-orange-400" />
+              Auto-complete on Strava workout
+            </span>
+            <input
+              type="checkbox"
+              checked={draft.autoCompleteOnWorkout}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  autoCompleteOnWorkout: e.target.checked,
+                }))
+              }
+              className="h-4 w-4 rounded border-white/20 bg-zinc-900 accent-orange-500"
             />
           </label>
 

@@ -14,10 +14,15 @@ import {
 } from "@/lib/webPush";
 import { formatAssessmentReminderNotification } from "@/lib/assessmentUtils";
 import { formatHomeReminderNotification } from "@/lib/homeReminderUtils";
+import {
+  formatFitnessBriefingNudge,
+  normalizeFitnessGoals,
+} from "@/lib/fitnessUtils";
 import type {
   Assessment,
   HomeReminder,
   ReminderPriority,
+  StravaActivity,
   TimetableSession,
   UserSettingsDoc,
 } from "@/types/timetable";
@@ -189,9 +194,49 @@ async function handleDailyBriefing(request: Request) {
         }
 
         const briefing = formatDailyBriefing(sessions, todayIso);
+
+        // Append Strava fitness nudge if user has synced workouts
+        let briefingBody = briefing.body;
+        try {
+          const fitnessSnap = await userDoc.ref
+            .collection("fitnessActivities")
+            .get();
+          const fitnessActivities: StravaActivity[] = [];
+          fitnessSnap.forEach((docSnap) => {
+            const d = docSnap.data() as Partial<StravaActivity>;
+            if (!d.id || !d.name || !d.date) return;
+            fitnessActivities.push({
+              id: d.id,
+              stravaId: d.stravaId,
+              name: d.name,
+              sportType: d.sportType ?? "Workout",
+              date: d.date,
+              startTime: d.startTime ?? "08:00",
+              endTime: d.endTime ?? "09:00",
+              startDateIso: d.startDateIso ?? `${d.date}T08:00:00`,
+              movingTimeSeconds: d.movingTimeSeconds ?? 0,
+              elapsedTimeSeconds: d.elapsedTimeSeconds ?? 0,
+              distanceMeters: d.distanceMeters ?? 0,
+              totalElevationGain: d.totalElevationGain ?? 0,
+              source: d.source === "demo" ? "demo" : "strava",
+            });
+          });
+          const fitnessGoals = normalizeFitnessGoals(settings.fitnessGoals);
+          const fitnessNudge = formatFitnessBriefingNudge(
+            fitnessActivities,
+            fitnessGoals,
+            todayIso
+          );
+          if (fitnessNudge) {
+            briefingBody = `${briefingBody} · ${fitnessNudge}`;
+          }
+        } catch {
+          // Continue with standard briefing if fitness lookup fails
+        }
+
         await sendWebPushNotification(subscription, {
           title: briefing.title,
-          body: briefing.body,
+          body: briefingBody,
           url: "/?module=university&tab=today",
           tag: `daily-briefing-${todayIso}`,
         });
