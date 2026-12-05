@@ -6,8 +6,10 @@ import {
   BatteryCharging,
   Bike,
   Check,
+  ClipboardPaste,
   Clock,
   Dumbbell,
+  ExternalLink,
   Eye,
   EyeOff,
   Flame,
@@ -153,6 +155,9 @@ export function FitnessModule({
   const [garminKeyInput, setGarminKeyInput] = useState("");
   const [garminKeyVisible, setGarminKeyVisible] = useState(false);
   const [garminRegion, setGarminRegion] = useState<GarminRegion>("global");
+  const [garminClipboardHint, setGarminClipboardHint] = useState<string | null>(
+    null
+  );
   const [showGarminHelp, setShowGarminHelp] = useState(false);
   const [showGarminForm, setShowGarminForm] = useState(false);
   const [draftGoals, setDraftGoals] = useState<FitnessGoals>(goals);
@@ -200,13 +205,42 @@ export function FitnessModule({
     });
   }, [garmin?.lastSyncedAt]);
 
+  const garminKeyPageUrl =
+    garminRegion === "cn"
+      ? "https://connect.garmin.cn/app/settings/personalApiToken"
+      : "https://connect.garmin.com/app/settings/personalApiToken";
+
   const handleGarminConnectSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!garminKeyInput.trim()) return;
+    setGarminClipboardHint(null);
     const ok = await onConnectGarmin(garminKeyInput.trim(), garminRegion);
     if (ok) {
       setGarminKeyInput("");
       setShowGarminForm(false);
+    }
+  };
+
+  const handlePasteAndConnectGarmin = async () => {
+    setGarminClipboardHint(null);
+    try {
+      if (!navigator.clipboard?.readText) {
+        setGarminClipboardHint("Clipboard access unavailable — paste in the box below.");
+        return;
+      }
+      const clipText = (await navigator.clipboard.readText()).trim();
+      if (!clipText) {
+        setGarminClipboardHint("Clipboard is empty — copy your Garmin key first.");
+        return;
+      }
+      setGarminKeyInput(clipText);
+      const ok = await onConnectGarmin(clipText, garminRegion);
+      if (ok) {
+        setGarminKeyInput("");
+        setShowGarminForm(false);
+      }
+    } catch {
+      setGarminClipboardHint("Browser blocked clipboard read — tap the box below and paste.");
     }
   };
 
@@ -566,18 +600,52 @@ export function FitnessModule({
             {showGarminForm ? (
               <form
                 onSubmit={handleGarminConnectSubmit}
-                className="space-y-2.5 rounded-xl border border-white/10 bg-zinc-950/70 p-3"
+                className="space-y-3 rounded-xl border border-white/10 bg-zinc-950/75 p-3.5"
               >
-                <div className="space-y-1">
-                  <label className="block text-[11px] font-medium text-zinc-300">
-                    Garmin Personal API Key
-                  </label>
+                {/* 2-Step Guided Quick Connect */}
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <a
+                    href={garminKeyPageUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-cyan-400/35 bg-cyan-500/10 px-3 py-2 text-xs font-semibold text-cyan-200 transition active:scale-95 hover:bg-cyan-500/20"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    1. Open Garmin Key Page
+                  </a>
+                  <button
+                    type="button"
+                    onClick={handlePasteAndConnectGarmin}
+                    disabled={garminConnecting}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-cyan-500 px-3 py-2 text-xs font-semibold text-zinc-950 shadow-sm shadow-cyan-500/25 transition active:scale-95 hover:bg-cyan-400 disabled:opacity-50"
+                  >
+                    <ClipboardPaste className="h-3.5 w-3.5" />
+                    {garminConnecting
+                      ? "Connecting..."
+                      : "2. Paste Key & Connect"}
+                  </button>
+                </div>
+
+                <p className="text-[11px] leading-relaxed text-zinc-400">
+                  On Garmin, tap <span className="text-zinc-200">Create Key</span>{" "}
+                  (up to 1 year), copy it, then come back and hit{" "}
+                  <span className="text-cyan-300">Paste Key &amp; Connect</span>.
+                </p>
+
+                {garminClipboardHint && (
+                  <p className="rounded-lg border border-amber-400/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+                    {garminClipboardHint}
+                  </p>
+                )}
+
+                {/* Manual paste fallback */}
+                <div className="space-y-1 pt-0.5">
                   <div className="relative">
                     <input
                       type={garminKeyVisible ? "text" : "password"}
                       value={garminKeyInput}
                       onChange={(e) => setGarminKeyInput(e.target.value)}
-                      placeholder="Paste your Garmin Personal API Key..."
+                      placeholder="Or paste your Garmin Personal API Key manually..."
                       autoComplete="off"
                       spellCheck={false}
                       className="w-full rounded-xl border border-white/10 bg-zinc-900 py-2 pl-3 pr-9 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-cyan-400/50 focus:outline-none"
@@ -631,6 +699,7 @@ export function FitnessModule({
                       onClick={() => {
                         setShowGarminForm(false);
                         setGarminKeyInput("");
+                        setGarminClipboardHint(null);
                       }}
                       className="rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
                     >
@@ -639,7 +708,7 @@ export function FitnessModule({
                     <button
                       type="submit"
                       disabled={garminConnecting || !garminKeyInput.trim()}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 transition active:scale-95 hover:bg-cyan-400 disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-400/35 bg-cyan-500/20 px-3 py-1.5 text-xs font-semibold text-cyan-100 transition active:scale-95 hover:bg-cyan-500/30 disabled:opacity-40"
                     >
                       <KeyRound className="h-3.5 w-3.5" />
                       {garminConnecting ? "Verifying..." : "Save & Sync"}
