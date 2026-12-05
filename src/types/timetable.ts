@@ -171,6 +171,16 @@ export interface StravaConnectionPublic {
 
 export type GarminRegion = "global" | "cn";
 
+export type GarminStatKey =
+  | "sleep"
+  | "bodyBattery"
+  | "hrv"
+  | "steps"
+  | "restingHr"
+  | "stress"
+  | "sleepScore"
+  | "recoveryCharge";
+
 export interface GarminConnectionPublic {
   connected: boolean;
   region?: GarminRegion;
@@ -224,6 +234,7 @@ export interface UserSettingsDoc {
   fitnessGoals?: FitnessGoals;
   strava?: StravaConnectionPublic;
   garmin?: GarminConnectionPublic;
+  garminPinnedStats?: GarminStatKey[];
   updatedAt: string;
 }
 

@@ -28,6 +28,7 @@ import type {
   GarminConnectionPublic,
   GarminDailyMetrics,
   GarminRegion,
+  GarminStatKey,
   HomeReminder,
   StravaActivity,
   StravaConnectionPublic,
@@ -71,10 +72,12 @@ import {
 import { formatStudyDuration } from "@/lib/focusUtils";
 import {
   DEFAULT_FITNESS_GOALS,
+  DEFAULT_GARMIN_PINNED_STATS,
   generateDemoActivities,
   generateDemoGarminMetrics,
   isFitnessReminder,
   normalizeFitnessGoals,
+  normalizeGarminPinnedStats,
 } from "@/lib/fitnessUtils";
 import { useAuth } from "@/hooks/useAuth";
 import { usePWA } from "@/hooks/usePWA";
@@ -98,6 +101,7 @@ function storageKeysForUser(userId: string) {
     focusSessions: `proddaily_focus_sessions_v1_${userId}`,
     fitnessActivities: `proddaily_fitness_activities_v1_${userId}`,
     garminMetrics: `proddaily_garmin_metrics_v1_${userId}`,
+    garminPinnedStats: `proddaily_garmin_pinned_v1_${userId}`,
     fitnessGoals: `proddaily_fitness_goals_v1_${userId}`,
     countdownUnit: `proddaily_assessment_unit_v1_${userId}`,
     lastAssessmentNotified: `proddaily_assessment_notified_v1_${userId}`,
@@ -160,6 +164,9 @@ export function ProductivityApp() {
     useState<GarminConnectionPublic | null>(null);
   const [garminSyncing, setGarminSyncing] = useState(false);
   const [garminConnecting, setGarminConnecting] = useState(false);
+  const [garminPinnedStats, setGarminPinnedStats] = useState<GarminStatKey[]>(
+    DEFAULT_GARMIN_PINNED_STATS
+  );
   const [countdownUnit, setCountdownUnit] =
     useState<CountdownUnit>("days-hours");
   const [icsUrl, setIcsUrl] = useState<string>("");
@@ -367,6 +374,15 @@ export function ProductivityApp() {
         garminMetricsRef.current = [];
       }
 
+      const storedPinned = window.localStorage.getItem(keys.garminPinnedStats);
+      if (storedPinned) {
+        setGarminPinnedStats(
+          normalizeGarminPinnedStats(JSON.parse(storedPinned))
+        );
+      } else {
+        setGarminPinnedStats(DEFAULT_GARMIN_PINNED_STATS);
+      }
+
       const storedGoals = window.localStorage.getItem(keys.fitnessGoals);
       if (storedGoals) {
         setFitnessGoals(
@@ -450,6 +466,11 @@ export function ProductivityApp() {
         }
         if (cloud.settings?.garmin !== undefined) {
           setGarminConnection(cloud.settings.garmin);
+        }
+        if (cloud.settings?.garminPinnedStats) {
+          setGarminPinnedStats(
+            normalizeGarminPinnedStats(cloud.settings.garminPinnedStats)
+          );
         }
       })
       .catch((err: unknown) => {
@@ -539,6 +560,19 @@ export function ProductivityApp() {
       // Ignore storage quota issues
     }
   }, [garminMetrics, userId, hydratedUserId]);
+
+  useEffect(() => {
+    if (!userId || hydratedUserId !== userId) return;
+    const keys = storageKeysForUser(userId);
+    try {
+      window.localStorage.setItem(
+        keys.garminPinnedStats,
+        JSON.stringify(garminPinnedStats)
+      );
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [garminPinnedStats, userId, hydratedUserId]);
 
   useEffect(() => {
     if (!userId || hydratedUserId !== userId) return;
@@ -1917,6 +1951,17 @@ export function ProductivityApp() {
     showToast("success", "Sample Recovery Cleared", "Removed demo Garmin data.");
   };
 
+  const handleSaveGarminPinnedStats = (nextStats: GarminStatKey[]) => {
+    const normalized = normalizeGarminPinnedStats(nextStats);
+    setGarminPinnedStats(normalized);
+    if (userId) {
+      saveUserSettingsToCloud(userId, { garminPinnedStats: normalized }).catch(
+        () => {}
+      );
+    }
+    showToast("success", "Recovery Stats Updated", "Saved your 4 pinned metrics.");
+  };
+
   const handleOpenModule = (
     moduleKey: ActiveWorkspaceModule,
     uniTab?: TabKey
@@ -2120,11 +2165,13 @@ export function ProductivityApp() {
             onDisconnectStrava={handleDisconnectStrava}
             garmin={garminConnection}
             garminMetrics={garminMetrics}
+            garminPinnedStats={garminPinnedStats}
             garminSyncing={garminSyncing}
             garminConnecting={garminConnecting}
             onConnectGarmin={handleConnectGarmin}
             onSyncGarmin={handleSyncGarmin}
             onDisconnectGarmin={handleDisconnectGarmin}
+            onSaveGarminPinnedStats={handleSaveGarminPinnedStats}
             onLoadDemoGarmin={handleLoadDemoGarmin}
             onClearDemoGarmin={handleClearDemoGarmin}
             onSaveGoals={handleSaveFitnessGoals}

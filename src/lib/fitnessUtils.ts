@@ -2,6 +2,7 @@ import type {
   FitnessGoals,
   FocusSession,
   GarminDailyMetrics,
+  GarminStatKey,
   HomeReminder,
   StravaActivity,
 } from "@/types/timetable";
@@ -620,6 +621,62 @@ export function generateDemoActivities(todayIso: string): StravaActivity[] {
       source: "demo" as const,
     };
   });
+}
+
+export const DEFAULT_GARMIN_PINNED_STATS: GarminStatKey[] = [
+  "sleep",
+  "bodyBattery",
+  "hrv",
+  "steps",
+];
+
+export const ALL_GARMIN_STAT_KEYS: GarminStatKey[] = [
+  "sleep",
+  "bodyBattery",
+  "hrv",
+  "steps",
+  "restingHr",
+  "stress",
+  "sleepScore",
+  "recoveryCharge",
+];
+
+export const GARMIN_STAT_LABELS: Record<
+  GarminStatKey,
+  { label: string; shortDesc: string }
+> = {
+  sleep: { label: "Sleep", shortDesc: "Duration, score & stages" },
+  bodyBattery: { label: "Body Battery", shortDesc: "Peak, current & charge" },
+  hrv: { label: "HRV", shortDesc: "Overnight ms & status" },
+  steps: { label: "Steps", shortDesc: "Daily count & goal bar" },
+  restingHr: { label: "Resting HR", shortDesc: "Resting bpm & 7d avg" },
+  stress: { label: "Stress", shortDesc: "Daily average strain" },
+  sleepScore: { label: "Sleep Quality", shortDesc: "Score, Deep & REM" },
+  recoveryCharge: { label: "Net Battery", shortDesc: "Charged vs drained" },
+};
+
+export function normalizeGarminPinnedStats(
+  raw?: unknown
+): GarminStatKey[] {
+  if (!Array.isArray(raw)) return DEFAULT_GARMIN_PINNED_STATS;
+  const valid: GarminStatKey[] = [];
+  for (const item of raw) {
+    if (
+      typeof item === "string" &&
+      (ALL_GARMIN_STAT_KEYS as string[]).includes(item) &&
+      !valid.includes(item as GarminStatKey)
+    ) {
+      valid.push(item as GarminStatKey);
+    }
+    if (valid.length === 4) break;
+  }
+  if (valid.length === 0) return DEFAULT_GARMIN_PINNED_STATS;
+  // Pad up to 4 with defaults if fewer than 4
+  for (const fallback of DEFAULT_GARMIN_PINNED_STATS) {
+    if (valid.length === 4) break;
+    if (!valid.includes(fallback)) valid.push(fallback);
+  }
+  return valid;
 }
 
 export function formatSleepDuration(seconds?: number): string {

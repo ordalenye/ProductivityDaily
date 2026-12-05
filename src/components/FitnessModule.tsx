@@ -6,6 +6,7 @@ import {
   BatteryCharging,
   Bike,
   Check,
+  ChevronRight,
   ClipboardPaste,
   Clock,
   Dumbbell,
@@ -14,6 +15,7 @@ import {
   EyeOff,
   Flame,
   Footprints,
+  Gauge,
   Heart,
   HeartPulse,
   KeyRound,
@@ -28,6 +30,7 @@ import {
   Unlink,
   Watch,
   X,
+  Zap,
 } from "lucide-react";
 import type {
   FitnessGoals,
@@ -35,17 +38,21 @@ import type {
   GarminConnectionPublic,
   GarminDailyMetrics,
   GarminRegion,
+  GarminStatKey,
   StravaActivity,
   StravaConnectionPublic,
 } from "@/types/timetable";
 import { formatShortDate, getRelativeDateISO } from "@/lib/dateUtils";
 import {
+  ALL_GARMIN_STAT_KEYS,
   classifySport,
+  DEFAULT_GARMIN_PINNED_STATS,
   formatDistanceKm,
   formatPace,
   formatSleepDuration,
   formatSportLabel,
   formatWorkoutDuration,
+  GARMIN_STAT_LABELS,
   getActivityHeatmapDays,
   getGarminReadinessBadge,
   getGarminSleepFocusInsight,
@@ -69,11 +76,13 @@ interface FitnessModuleProps {
   onDisconnectStrava: () => Promise<void>;
   garmin: GarminConnectionPublic | null;
   garminMetrics: GarminDailyMetrics[];
+  garminPinnedStats: GarminStatKey[];
   garminSyncing: boolean;
   garminConnecting: boolean;
   onConnectGarmin: (apiKey: string, region?: GarminRegion) => Promise<boolean>;
   onSyncGarmin: () => Promise<void>;
   onDisconnectGarmin: () => Promise<void>;
+  onSaveGarminPinnedStats: (next: GarminStatKey[]) => void;
   onLoadDemoGarmin: () => void;
   onClearDemoGarmin: () => void;
   onSaveGoals: (next: FitnessGoals) => void;
@@ -127,11 +136,13 @@ export function FitnessModule({
   onDisconnectStrava,
   garmin,
   garminMetrics,
+  garminPinnedStats,
   garminSyncing,
   garminConnecting,
   onConnectGarmin,
   onSyncGarmin,
   onDisconnectGarmin,
+  onSaveGarminPinnedStats,
   onLoadDemoGarmin,
   onClearDemoGarmin,
   onSaveGoals,
@@ -160,6 +171,16 @@ export function FitnessModule({
   );
   const [showGarminHelp, setShowGarminHelp] = useState(false);
   const [showGarminForm, setShowGarminForm] = useState(false);
+  const [editingGarminStats, setEditingGarminStats] = useState(false);
+  const [draftGarminStats, setDraftGarminStats] =
+    useState<GarminStatKey[]>(garminPinnedStats);
+  const [garminDetailOpen, setGarminDetailOpen] = useState(false);
+  const [selectedGarminDate, setSelectedGarminDate] = useState<string | null>(
+    null
+  );
+  const [garminTrendMetric, setGarminTrendMetric] = useState<
+    "sleep" | "bodyBattery" | "hrv" | "steps" | "stress"
+  >("sleep");
   const [draftGoals, setDraftGoals] = useState<FitnessGoals>(goals);
   const [showSetupHelp, setShowSetupHelp] = useState(false);
 
@@ -189,6 +210,363 @@ export function FitnessModule({
       .sort((a, b) => a.date.localeCompare(b.date))
       .slice(-7);
   }, [garminMetrics]);
+
+  const sortedGarminDesc = useMemo(() => {
+    return [...garminMetrics].sort((a, b) => b.date.localeCompare(a.date));
+  }, [garminMetrics]);
+
+  const avgRhr7 = useMemo(() => {
+    const vals = recentGarmin7
+      .map((m) => m.restingHeartRate)
+      .filter((v): v is number => typeof v === "number" && v > 0);
+    if (vals.length === 0) return undefined;
+    return Math.round(vals.reduce((a, b) => a + b, 0) / vals.length);
+  }, [recentGarmin7]);
+
+  const detailGarminMetric = useMemo(() => {
+    if (selectedGarminDate) {
+      const found = garminMetrics.find((m) => m.date === selectedGarminDate);
+      if (found) return found;
+    }
+    return latestGarmin;
+  }, [garminMetrics, selectedGarminDate, latestGarmin]);
+
+  const openGarminStatEditor = () => {
+    setDraftGarminStats(garminPinnedStats);
+    setEditingGarminStats((prev) => !prev);
+  };
+
+  const toggleDraftGarminStat = (key: GarminStatKey) => {
+    setDraftGarminStats((prev) => {
+      if (prev.includes(key)) {
+        return prev.filter((k) => k !== key);
+      }
+      if (prev.length >= 4) {
+        // Swap out the oldest selected stat so tapping always feels responsive
+        return [...prev.slice(1), key];
+      }
+      return [...prev, key];
+    });
+  };
+
+  const renderGarminStatTile = (
+    statKey: GarminStatKey,
+    metric: GarminDailyMetrics,
+    clickable: boolean
+  ) => {
+    const baseClass = `w-full text-left rounded-xl border border-white/[0.06] bg-zinc-950/70 p-3 space-y-1.5 transition ${
+      clickable
+        ? "hover:border-cyan-400/35 hover:bg-zinc-950 active:scale-[0.99] cursor-pointer"
+        : ""
+    }`;
+
+    const Wrapper = clickable ? "button" : "div";
+    const wrapperProps = clickable
+      ? {
+          type: "button" as const,
+          onClick: () => {
+            setSelectedGarminDate(metric.date);
+            setGarminDetailOpen(true);
+          },
+        }
+      : {};
+
+    switch (statKey) {
+      case "sleep":
+        return (
+          <Wrapper key={statKey} {...wrapperProps} className={baseClass}>
+            <div className="flex items-center justify-between text-[11px] text-zinc-400">
+              <span className="inline-flex items-center gap-1">
+                <Moon className="h-3.5 w-3.5 text-indigo-400" />
+                Sleep
+              </span>
+              {metric.sleepScore !== undefined && (
+                <span className="rounded-md bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-200 tabular-nums">
+                  {metric.sleepScore}/100
+                </span>
+              )}
+            </div>
+            <p className="text-base font-semibold text-zinc-100 tabular-nums">
+              {formatSleepDuration(metric.sleepSeconds)}
+            </p>
+            {metric.sleepSeconds &&
+              metric.sleepSeconds > 0 &&
+              (metric.deepSleepSeconds || metric.remSleepSeconds) && (
+                <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                  <div
+                    className="bg-indigo-500"
+                    style={{
+                      width: `${Math.round(
+                        ((metric.deepSleepSeconds ?? 0) / metric.sleepSeconds) *
+                          100
+                      )}%`,
+                    }}
+                  />
+                  <div
+                    className="bg-purple-400"
+                    style={{
+                      width: `${Math.round(
+                        ((metric.remSleepSeconds ?? 0) / metric.sleepSeconds) *
+                          100
+                      )}%`,
+                    }}
+                  />
+                  <div className="flex-1 bg-sky-400/60" />
+                </div>
+              )}
+          </Wrapper>
+        );
+
+      case "bodyBattery":
+        return (
+          <Wrapper key={statKey} {...wrapperProps} className={baseClass}>
+            <div className="flex items-center justify-between text-[11px] text-zinc-400">
+              <span className="inline-flex items-center gap-1">
+                <BatteryCharging className="h-3.5 w-3.5 text-cyan-400" />
+                Body Battery
+              </span>
+              {metric.bodyBatteryCurrent !== undefined && (
+                <span className="text-[10px] text-zinc-400 tabular-nums">
+                  Now {metric.bodyBatteryCurrent}
+                </span>
+              )}
+            </div>
+            <p className="text-base font-semibold text-zinc-100 tabular-nums">
+              {metric.bodyBatteryMax !== undefined
+                ? `${metric.bodyBatteryMax}`
+                : metric.bodyBatteryCurrent !== undefined
+                  ? `${metric.bodyBatteryCurrent}`
+                  : "—"}
+              <span className="ml-1 text-xs font-normal text-zinc-500">
+                peak
+              </span>
+            </p>
+            {(metric.bodyBatteryCharged !== undefined ||
+              metric.bodyBatteryDrained !== undefined) && (
+              <p className="text-[10px] text-zinc-400 tabular-nums">
+                {metric.bodyBatteryCharged !== undefined && (
+                  <span className="text-emerald-300">
+                    +{metric.bodyBatteryCharged}
+                  </span>
+                )}
+                {metric.bodyBatteryCharged !== undefined &&
+                  metric.bodyBatteryDrained !== undefined &&
+                  " · "}
+                {metric.bodyBatteryDrained !== undefined && (
+                  <span className="text-amber-300">
+                    -{metric.bodyBatteryDrained}
+                  </span>
+                )}
+              </p>
+            )}
+          </Wrapper>
+        );
+
+      case "hrv":
+        return (
+          <Wrapper key={statKey} {...wrapperProps} className={baseClass}>
+            <div className="flex items-center justify-between text-[11px] text-zinc-400">
+              <span className="inline-flex items-center gap-1">
+                <HeartPulse className="h-3.5 w-3.5 text-rose-400" />
+                HRV
+              </span>
+              {metric.hrvStatus && (
+                <span className="text-[9px] font-semibold uppercase tracking-wide text-emerald-300">
+                  {metric.hrvStatus}
+                </span>
+              )}
+            </div>
+            <p className="text-base font-semibold text-zinc-100 tabular-nums">
+              {metric.hrvAvg !== undefined ? `${metric.hrvAvg} ms` : "—"}
+            </p>
+            <p className="text-[10px] text-zinc-400 tabular-nums">
+              {metric.restingHeartRate !== undefined
+                ? `RHR ${metric.restingHeartRate} bpm`
+                : "Overnight average"}
+            </p>
+          </Wrapper>
+        );
+
+      case "steps":
+        return (
+          <Wrapper key={statKey} {...wrapperProps} className={baseClass}>
+            <div className="flex items-center justify-between text-[11px] text-zinc-400">
+              <span className="inline-flex items-center gap-1">
+                <Footprints className="h-3.5 w-3.5 text-emerald-400" />
+                Steps
+              </span>
+              <span className="text-[10px] text-zinc-500 tabular-nums">
+                / {((metric.stepsGoal ?? 10000) / 1000).toFixed(0)}k
+              </span>
+            </div>
+            <p className="text-base font-semibold text-zinc-100 tabular-nums">
+              {metric.steps !== undefined
+                ? metric.steps.toLocaleString("en-GB")
+                : "—"}
+            </p>
+            {metric.steps !== undefined && (
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-cyan-400"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.round(
+                        (metric.steps /
+                          Math.max(1000, metric.stepsGoal ?? 10000)) *
+                          100
+                      )
+                    )}%`,
+                  }}
+                />
+              </div>
+            )}
+          </Wrapper>
+        );
+
+      case "restingHr":
+        return (
+          <Wrapper key={statKey} {...wrapperProps} className={baseClass}>
+            <div className="flex items-center justify-between text-[11px] text-zinc-400">
+              <span className="inline-flex items-center gap-1">
+                <Heart className="h-3.5 w-3.5 text-rose-400" />
+                Resting HR
+              </span>
+              {avgRhr7 !== undefined && (
+                <span className="text-[10px] text-zinc-500 tabular-nums">
+                  7d: {avgRhr7}
+                </span>
+              )}
+            </div>
+            <p className="text-base font-semibold text-zinc-100 tabular-nums">
+              {metric.restingHeartRate !== undefined
+                ? `${metric.restingHeartRate} bpm`
+                : "—"}
+            </p>
+            <p className="text-[10px] text-zinc-400">
+              {metric.restingHeartRate !== undefined && avgRhr7 !== undefined
+                ? metric.restingHeartRate <= avgRhr7
+                  ? "At or below baseline"
+                  : `+${metric.restingHeartRate - avgRhr7} bpm vs 7d avg`
+                : "Daily resting heart rate"}
+            </p>
+          </Wrapper>
+        );
+
+      case "stress": {
+        const s = metric.stressAvg;
+        const stressLabel =
+          s === undefined
+            ? "Daily strain"
+            : s <= 25
+              ? "Restful"
+              : s <= 50
+                ? "Low"
+                : s <= 75
+                  ? "Medium"
+                  : "High";
+        return (
+          <Wrapper key={statKey} {...wrapperProps} className={baseClass}>
+            <div className="flex items-center justify-between text-[11px] text-zinc-400">
+              <span className="inline-flex items-center gap-1">
+                <Gauge className="h-3.5 w-3.5 text-amber-400" />
+                Stress
+              </span>
+              <span className="text-[10px] text-zinc-400">{stressLabel}</span>
+            </div>
+            <p className="text-base font-semibold text-zinc-100 tabular-nums">
+              {s !== undefined ? `${s}` : "—"}
+              <span className="ml-1 text-xs font-normal text-zinc-500">
+                / 100
+              </span>
+            </p>
+            {s !== undefined && (
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                <div
+                  className={`h-full rounded-full ${
+                    s <= 35
+                      ? "bg-emerald-400"
+                      : s <= 60
+                        ? "bg-amber-400"
+                        : "bg-rose-400"
+                  }`}
+                  style={{ width: `${Math.min(100, s)}%` }}
+                />
+              </div>
+            )}
+          </Wrapper>
+        );
+      }
+
+      case "sleepScore":
+        return (
+          <Wrapper key={statKey} {...wrapperProps} className={baseClass}>
+            <div className="flex items-center justify-between text-[11px] text-zinc-400">
+              <span className="inline-flex items-center gap-1">
+                <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
+                Sleep Quality
+              </span>
+              {metric.sleepSeconds && (
+                <span className="text-[10px] text-zinc-400 tabular-nums">
+                  {formatSleepDuration(metric.sleepSeconds)}
+                </span>
+              )}
+            </div>
+            <p className="text-base font-semibold text-zinc-100 tabular-nums">
+              {metric.sleepScore !== undefined ? `${metric.sleepScore}` : "—"}
+              <span className="ml-1 text-xs font-normal text-zinc-500">
+                / 100
+              </span>
+            </p>
+            <p className="text-[10px] text-zinc-400 tabular-nums">
+              {metric.deepSleepSeconds || metric.remSleepSeconds
+                ? `Deep ${formatSleepDuration(metric.deepSleepSeconds)} · REM ${formatSleepDuration(metric.remSleepSeconds)}`
+                : "Overnight sleep score"}
+            </p>
+          </Wrapper>
+        );
+
+      case "recoveryCharge": {
+        const net =
+          metric.bodyBatteryCharged !== undefined &&
+          metric.bodyBatteryDrained !== undefined
+            ? metric.bodyBatteryCharged - metric.bodyBatteryDrained
+            : undefined;
+        return (
+          <Wrapper key={statKey} {...wrapperProps} className={baseClass}>
+            <div className="flex items-center justify-between text-[11px] text-zinc-400">
+              <span className="inline-flex items-center gap-1">
+                <Zap className="h-3.5 w-3.5 text-cyan-400" />
+                Net Battery
+              </span>
+              {metric.bodyBatteryMin !== undefined &&
+                metric.bodyBatteryMax !== undefined && (
+                  <span className="text-[10px] text-zinc-500 tabular-nums">
+                    {metric.bodyBatteryMin}–{metric.bodyBatteryMax}
+                  </span>
+                )}
+            </div>
+            <p
+              className={`text-base font-semibold tabular-nums ${
+                net === undefined
+                  ? "text-zinc-100"
+                  : net >= 0
+                    ? "text-emerald-300"
+                    : "text-amber-300"
+              }`}
+            >
+              {net !== undefined ? `${net >= 0 ? "+" : ""}${net}` : "—"}
+            </p>
+            <p className="text-[10px] text-zinc-400 tabular-nums">
+              {metric.bodyBatteryCharged !== undefined
+                ? `+${metric.bodyBatteryCharged} chg · -${metric.bodyBatteryDrained ?? 0} drn`
+                : "Daily charge balance"}
+            </p>
+          </Wrapper>
+        );
+      }
+    }
+  };
 
   const sleepFocusInsight = useMemo(
     () => getGarminSleepFocusInsight(garminMetrics, focusSessions),
@@ -805,188 +1183,149 @@ export function FitnessModule({
                 {latestGarmin.source === "demo" ? " · Sample data" : ""}
               </p>
             </div>
-            <span
-              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
-                garminReadiness.tone === "emerald"
-                  ? "border-emerald-400/30 bg-emerald-500/15 text-emerald-200"
-                  : garminReadiness.tone === "cyan"
-                    ? "border-cyan-400/30 bg-cyan-500/15 text-cyan-200"
-                    : garminReadiness.tone === "amber"
-                      ? "border-amber-400/30 bg-amber-500/15 text-amber-200"
-                      : "border-rose-400/30 bg-rose-500/15 text-rose-200"
-              }`}
-            >
-              {garminReadiness.label}
-            </span>
+            <div className="flex items-center gap-1.5">
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                  garminReadiness.tone === "emerald"
+                    ? "border-emerald-400/30 bg-emerald-500/15 text-emerald-200"
+                    : garminReadiness.tone === "cyan"
+                      ? "border-cyan-400/30 bg-cyan-500/15 text-cyan-200"
+                      : garminReadiness.tone === "amber"
+                        ? "border-amber-400/30 bg-amber-500/15 text-amber-200"
+                        : "border-rose-400/30 bg-rose-500/15 text-rose-200"
+                }`}
+              >
+                {garminReadiness.label}
+              </span>
+              <button
+                type="button"
+                onClick={openGarminStatEditor}
+                title="Customize 4 pinned stats"
+                aria-label="Customize 4 pinned stats"
+                className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[10px] font-semibold transition active:scale-95 ${
+                  editingGarminStats
+                    ? "border-cyan-400/40 bg-cyan-500/20 text-cyan-200"
+                    : "border-white/10 bg-zinc-950/70 text-zinc-400 hover:border-cyan-400/30 hover:text-zinc-200"
+                }`}
+              >
+                <SlidersHorizontal className="h-3 w-3" />
+                Edit
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedGarminDate(latestGarmin.date);
+                  setGarminDetailOpen(true);
+                }}
+                className="inline-flex h-7 items-center gap-0.5 rounded-lg border border-cyan-400/30 bg-cyan-500/10 px-2 text-[10px] font-semibold text-cyan-200 transition active:scale-95 hover:bg-cyan-500/20"
+              >
+                All
+                <ChevronRight className="h-3 w-3" />
+              </button>
+            </div>
           </div>
 
-          {/* 2x2 Recovery Tiles */}
-          <div className="grid grid-cols-2 gap-2.5">
-            {/* Sleep */}
-            <div className="rounded-xl border border-white/[0.06] bg-zinc-950/70 p-3 space-y-1.5">
-              <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                <span className="inline-flex items-center gap-1">
-                  <Moon className="h-3.5 w-3.5 text-indigo-400" />
-                  Sleep
-                </span>
-                {latestGarmin.sleepScore !== undefined && (
-                  <span className="rounded-md bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-200 tabular-nums">
-                    {latestGarmin.sleepScore}/100
-                  </span>
-                )}
-              </div>
-              <p className="text-base font-semibold text-zinc-100 tabular-nums">
-                {formatSleepDuration(latestGarmin.sleepSeconds)}
-              </p>
-              {latestGarmin.sleepSeconds &&
-                latestGarmin.sleepSeconds > 0 &&
-                (latestGarmin.deepSleepSeconds ||
-                  latestGarmin.remSleepSeconds) && (
-                  <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
-                    <div
-                      className="bg-indigo-500"
-                      style={{
-                        width: `${Math.round(
-                          ((latestGarmin.deepSleepSeconds ?? 0) /
-                            latestGarmin.sleepSeconds) *
-                            100
-                        )}%`,
-                      }}
-                      title="Deep sleep"
-                    />
-                    <div
-                      className="bg-purple-400"
-                      style={{
-                        width: `${Math.round(
-                          ((latestGarmin.remSleepSeconds ?? 0) /
-                            latestGarmin.sleepSeconds) *
-                            100
-                        )}%`,
-                      }}
-                      title="REM sleep"
-                    />
-                    <div
-                      className="flex-1 bg-sky-400/60"
-                      title="Light sleep"
-                    />
-                  </div>
-                )}
-            </div>
-
-            {/* Body Battery */}
-            <div className="rounded-xl border border-white/[0.06] bg-zinc-950/70 p-3 space-y-1.5">
-              <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                <span className="inline-flex items-center gap-1">
-                  <BatteryCharging className="h-3.5 w-3.5 text-cyan-400" />
-                  Body Battery
-                </span>
-                {latestGarmin.bodyBatteryCurrent !== undefined && (
-                  <span className="text-[10px] text-zinc-400 tabular-nums">
-                    Now {latestGarmin.bodyBatteryCurrent}
-                  </span>
-                )}
-              </div>
-              <p className="text-base font-semibold text-zinc-100 tabular-nums">
-                {latestGarmin.bodyBatteryMax !== undefined
-                  ? `${latestGarmin.bodyBatteryMax}`
-                  : latestGarmin.bodyBatteryCurrent !== undefined
-                    ? `${latestGarmin.bodyBatteryCurrent}`
-                    : "—"}
-                <span className="ml-1 text-xs font-normal text-zinc-500">
-                  peak
-                </span>
-              </p>
-              {(latestGarmin.bodyBatteryCharged !== undefined ||
-                latestGarmin.bodyBatteryDrained !== undefined) && (
-                <p className="text-[10px] text-zinc-400 tabular-nums">
-                  {latestGarmin.bodyBatteryCharged !== undefined && (
-                    <span className="text-emerald-300">
-                      +{latestGarmin.bodyBatteryCharged}
-                    </span>
-                  )}
-                  {latestGarmin.bodyBatteryCharged !== undefined &&
-                    latestGarmin.bodyBatteryDrained !== undefined &&
-                    " · "}
-                  {latestGarmin.bodyBatteryDrained !== undefined && (
-                    <span className="text-amber-300">
-                      -{latestGarmin.bodyBatteryDrained}
-                    </span>
-                  )}
+          {/* Inline 4-Stat Customizer */}
+          {editingGarminStats && (
+            <div className="space-y-2.5 rounded-xl border border-cyan-400/25 bg-zinc-950/85 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold text-zinc-200">
+                  Pick 4 stats to pin ({draftGarminStats.length}/4)
                 </p>
-              )}
-            </div>
-
-            {/* HRV & Resting HR */}
-            <div className="rounded-xl border border-white/[0.06] bg-zinc-950/70 p-3 space-y-1">
-              <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                <span className="inline-flex items-center gap-1">
-                  <HeartPulse className="h-3.5 w-3.5 text-rose-400" />
-                  HRV / RHR
-                </span>
-                {latestGarmin.hrvStatus && (
-                  <span className="text-[9px] font-semibold uppercase tracking-wide text-emerald-300">
-                    {latestGarmin.hrvStatus}
-                  </span>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setDraftGarminStats(DEFAULT_GARMIN_PINNED_STATS)}
+                  className="text-[10px] font-medium text-zinc-400 underline underline-offset-2 hover:text-zinc-200"
+                >
+                  Reset default
+                </button>
               </div>
-              <p className="text-base font-semibold text-zinc-100 tabular-nums">
-                {latestGarmin.hrvAvg !== undefined
-                  ? `${latestGarmin.hrvAvg} ms`
-                  : "—"}
-              </p>
-              <p className="text-[10px] text-zinc-400 tabular-nums">
-                {latestGarmin.restingHeartRate !== undefined
-                  ? `Resting HR: ${latestGarmin.restingHeartRate} bpm`
-                  : "Overnight recovery"}
-              </p>
-            </div>
-
-            {/* Steps & Stress */}
-            <div className="rounded-xl border border-white/[0.06] bg-zinc-950/70 p-3 space-y-1.5">
-              <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                <span className="inline-flex items-center gap-1">
-                  <Footprints className="h-3.5 w-3.5 text-emerald-400" />
-                  Steps
-                </span>
-                {latestGarmin.stressAvg !== undefined && (
-                  <span className="text-[10px] text-zinc-400 tabular-nums">
-                    Stress {latestGarmin.stressAvg}
-                  </span>
-                )}
+              <div className="grid grid-cols-2 gap-1.5">
+                {ALL_GARMIN_STAT_KEYS.map((key) => {
+                  const selectedIdx = draftGarminStats.indexOf(key);
+                  const isSelected = selectedIdx !== -1;
+                  const meta = GARMIN_STAT_LABELS[key];
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => toggleDraftGarminStat(key)}
+                      className={`flex items-start justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition active:scale-[0.98] ${
+                        isSelected
+                          ? "border-cyan-400/45 bg-cyan-500/15 text-zinc-100"
+                          : "border-white/10 bg-zinc-900/70 text-zinc-400 hover:border-white/20 hover:text-zinc-200"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-[11px] font-semibold">
+                          {meta.label}
+                        </p>
+                        <p className="truncate text-[9px] text-zinc-400">
+                          {meta.shortDesc}
+                        </p>
+                      </div>
+                      <span
+                        className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[9px] font-bold ${
+                          isSelected
+                            ? "bg-cyan-400 text-zinc-950"
+                            : "border border-white/15 bg-zinc-950 text-zinc-600"
+                        }`}
+                      >
+                        {isSelected ? selectedIdx + 1 : ""}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
-              <p className="text-base font-semibold text-zinc-100 tabular-nums">
-                {latestGarmin.steps !== undefined
-                  ? latestGarmin.steps.toLocaleString("en-GB")
-                  : "—"}
-              </p>
-              {latestGarmin.steps !== undefined && (
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-cyan-400"
-                    style={{
-                      width: `${Math.min(
-                        100,
-                        Math.round(
-                          (latestGarmin.steps /
-                            Math.max(1000, latestGarmin.stepsGoal ?? 10000)) *
-                            100
-                        )
-                      )}%`,
-                    }}
-                  />
-                </div>
-              )}
+              <div className="flex justify-end gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => setEditingGarminStats(false)}
+                  className="rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={draftGarminStats.length === 0}
+                  onClick={() => {
+                    onSaveGarminPinnedStats(draftGarminStats);
+                    setEditingGarminStats(false);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-cyan-500 px-3 py-1 text-[11px] font-semibold text-zinc-950 hover:bg-cyan-400 disabled:opacity-50"
+                >
+                  <Check className="h-3 w-3" />
+                  Save 4 Stats
+                </button>
+              </div>
             </div>
+          )}
+
+          {/* Customizable 2x2 Recovery Tiles (tap any tile to open full breakdown) */}
+          <div className="grid grid-cols-2 gap-2.5">
+            {garminPinnedStats.slice(0, 4).map((statKey) =>
+              renderGarminStatTile(statKey, latestGarmin, true)
+            )}
           </div>
 
           {/* 7-Day Sleep Trend */}
           {recentGarmin7.length >= 2 && (
-            <div className="space-y-1.5 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedGarminDate(latestGarmin.date);
+                setGarminDetailOpen(true);
+              }}
+              className="block w-full space-y-1.5 pt-1 text-left transition hover:opacity-95"
+            >
               <div className="flex items-center justify-between text-[10px] text-zinc-500">
                 <span className="font-medium uppercase tracking-wider">
                   7-Day Sleep Trend
                 </span>
-                <span>Target: 7.5h+</span>
+                <span className="inline-flex items-center gap-0.5 text-cyan-300/80">
+                  Tap for full recovery stats
+                  <ChevronRight className="h-3 w-3" />
+                </span>
               </div>
               <div className="grid grid-cols-7 gap-1.5">
                 {recentGarmin7.map((day) => {
@@ -1019,7 +1358,7 @@ export function FitnessModule({
                   );
                 })}
               </div>
-            </div>
+            </button>
           )}
 
           {/* Sleep x Focus Insight */}
@@ -1670,6 +2009,273 @@ export function FitnessModule({
           </div>
         )}
       </section>
+
+      {/* Garmin Full Recovery Details Modal */}
+      {garminDetailOpen && detailGarminMetric && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-3 backdrop-blur-sm sm:items-center sm:p-4"
+          onClick={() => setGarminDetailOpen(false)}
+        >
+          <div
+            className="max-h-[88vh] w-full max-w-md overflow-y-auto rounded-3xl border border-cyan-400/25 bg-zinc-900 p-4 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-cyan-400">
+                  <Watch className="h-3.5 w-3.5" />
+                  Garmin Recovery Details
+                </p>
+                <h3 className="mt-0.5 text-lg font-semibold text-zinc-50">
+                  {detailGarminMetric.date === todayIso
+                    ? "Today"
+                    : formatShortDate(detailGarminMetric.date)}
+                </h3>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGarminDetailOpen(false);
+                    setDraftGarminStats(garminPinnedStats);
+                    setEditingGarminStats(true);
+                  }}
+                  className="inline-flex h-8 items-center gap-1 rounded-xl border border-white/10 bg-zinc-950/80 px-2.5 text-[11px] font-semibold text-zinc-300 hover:border-cyan-400/35 hover:text-cyan-200"
+                >
+                  <SlidersHorizontal className="h-3 w-3" />
+                  Edit 4
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGarminDetailOpen(false)}
+                  aria-label="Close recovery details"
+                  className="flex h-8 w-8 items-center justify-center rounded-xl border border-white/10 bg-zinc-950/80 text-zinc-400 hover:text-zinc-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Day Switcher */}
+            {sortedGarminDesc.length > 1 && (
+              <div className="flex gap-1.5 overflow-x-auto pb-1">
+                {sortedGarminDesc.slice(0, 14).map((m) => {
+                  const active = m.date === detailGarminMetric.date;
+                  return (
+                    <button
+                      key={m.date}
+                      type="button"
+                      onClick={() => setSelectedGarminDate(m.date)}
+                      className={`shrink-0 rounded-xl border px-2.5 py-1 text-[11px] font-semibold transition ${
+                        active
+                          ? "border-cyan-400/45 bg-cyan-500/20 text-cyan-100"
+                          : "border-white/10 bg-zinc-950/70 text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      {m.date === todayIso ? "Today" : formatShortDate(m.date)}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* All 8 Recovery Metrics */}
+            <div className="grid grid-cols-2 gap-2">
+              {ALL_GARMIN_STAT_KEYS.map((statKey) =>
+                renderGarminStatTile(statKey, detailGarminMetric, false)
+              )}
+            </div>
+
+            {/* Sleep Stages Breakdown */}
+            {detailGarminMetric.sleepSeconds &&
+              detailGarminMetric.sleepSeconds > 0 &&
+              (detailGarminMetric.deepSleepSeconds ||
+                detailGarminMetric.remSleepSeconds ||
+                detailGarminMetric.lightSleepSeconds) && (
+                <div className="rounded-2xl border border-white/[0.06] bg-zinc-950/70 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-zinc-200">
+                      Sleep Stages
+                    </span>
+                    <span className="text-[11px] text-zinc-400 tabular-nums">
+                      {formatSleepDuration(detailGarminMetric.sleepSeconds)} total
+                    </span>
+                  </div>
+                  <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                    <div
+                      className="bg-indigo-500"
+                      style={{
+                        width: `${Math.round(
+                          ((detailGarminMetric.deepSleepSeconds ?? 0) /
+                            detailGarminMetric.sleepSeconds) *
+                            100
+                        )}%`,
+                      }}
+                    />
+                    <div
+                      className="bg-purple-400"
+                      style={{
+                        width: `${Math.round(
+                          ((detailGarminMetric.remSleepSeconds ?? 0) /
+                            detailGarminMetric.sleepSeconds) *
+                            100
+                        )}%`,
+                      }}
+                    />
+                    <div
+                      className="bg-sky-400/70"
+                      style={{
+                        width: `${Math.round(
+                          ((detailGarminMetric.lightSleepSeconds ?? 0) /
+                            detailGarminMetric.sleepSeconds) *
+                            100
+                        )}%`,
+                      }}
+                    />
+                    <div className="flex-1 bg-rose-400/50" />
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5 text-center text-[10px] tabular-nums">
+                    <div className="rounded-lg bg-zinc-900/80 p-1.5">
+                      <p className="text-indigo-300 font-semibold">Deep</p>
+                      <p className="text-zinc-200">
+                        {formatSleepDuration(detailGarminMetric.deepSleepSeconds)}
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-zinc-900/80 p-1.5">
+                      <p className="text-purple-300 font-semibold">REM</p>
+                      <p className="text-zinc-200">
+                        {formatSleepDuration(detailGarminMetric.remSleepSeconds)}
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-zinc-900/80 p-1.5">
+                      <p className="text-sky-300 font-semibold">Light</p>
+                      <p className="text-zinc-200">
+                        {formatSleepDuration(detailGarminMetric.lightSleepSeconds)}
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-zinc-900/80 p-1.5">
+                      <p className="text-rose-300 font-semibold">Awake</p>
+                      <p className="text-zinc-200">
+                        {formatSleepDuration(detailGarminMetric.awakeSleepSeconds)}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+            {/* 7-Day Multi-Metric Trend */}
+            {recentGarmin7.length >= 2 && (
+              <div className="rounded-2xl border border-white/[0.06] bg-zinc-950/70 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-zinc-200">
+                    7-Day Trend
+                  </span>
+                  <div className="inline-flex rounded-lg border border-white/10 bg-zinc-900 p-0.5 text-[10px] font-semibold">
+                    {(
+                      [
+                        { key: "sleep", label: "Sleep" },
+                        { key: "bodyBattery", label: "Battery" },
+                        { key: "hrv", label: "HRV" },
+                        { key: "steps", label: "Steps" },
+                        { key: "stress", label: "Stress" },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.key}
+                        type="button"
+                        onClick={() => setGarminTrendMetric(tab.key)}
+                        className={`rounded-md px-2 py-0.5 transition ${
+                          garminTrendMetric === tab.key
+                            ? "bg-cyan-500 text-zinc-950"
+                            : "text-zinc-400 hover:text-zinc-200"
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-7 gap-1.5">
+                  {recentGarmin7.map((day) => {
+                    let val = 0;
+                    let pct = 8;
+                    let display = "—";
+                    let barColor = "bg-cyan-400";
+
+                    if (garminTrendMetric === "sleep") {
+                      val = (day.sleepSeconds ?? 0) / 3600;
+                      pct = Math.min(100, Math.round((val / 9) * 100));
+                      display = val > 0 ? `${val.toFixed(1)}h` : "—";
+                      barColor =
+                        val >= 7.5
+                          ? "bg-cyan-400"
+                          : val >= 6.5
+                            ? "bg-indigo-400"
+                            : "bg-amber-400/80";
+                    } else if (garminTrendMetric === "bodyBattery") {
+                      val = day.bodyBatteryMax ?? day.bodyBatteryCurrent ?? 0;
+                      pct = Math.min(100, val);
+                      display = val > 0 ? `${val}` : "—";
+                      barColor =
+                        val >= 75
+                          ? "bg-emerald-400"
+                          : val >= 50
+                            ? "bg-cyan-400"
+                            : "bg-amber-400";
+                    } else if (garminTrendMetric === "hrv") {
+                      val = day.hrvAvg ?? 0;
+                      pct = Math.min(100, Math.round((val / 100) * 100));
+                      display = val > 0 ? `${val}` : "—";
+                      barColor = "bg-rose-400";
+                    } else if (garminTrendMetric === "steps") {
+                      val = day.steps ?? 0;
+                      pct = Math.min(100, Math.round((val / 12000) * 100));
+                      display = val > 0 ? `${(val / 1000).toFixed(1)}k` : "—";
+                      barColor = "bg-emerald-400";
+                    } else {
+                      val = day.stressAvg ?? 0;
+                      pct = Math.min(100, val);
+                      display = val > 0 ? `${val}` : "—";
+                      barColor =
+                        val <= 35
+                          ? "bg-emerald-400"
+                          : val <= 60
+                            ? "bg-amber-400"
+                            : "bg-rose-400";
+                    }
+
+                    const isSelectedDay = day.date === detailGarminMetric.date;
+                    return (
+                      <button
+                        key={day.date}
+                        type="button"
+                        onClick={() => setSelectedGarminDate(day.date)}
+                        className="flex flex-col items-center gap-1"
+                      >
+                        <div
+                          className={`flex h-14 w-full items-end rounded-md bg-zinc-900 p-0.5 ${
+                            isSelectedDay ? "ring-1 ring-cyan-400" : ""
+                          }`}
+                        >
+                          <div
+                            className={`w-full rounded-sm transition-all ${barColor}`}
+                            style={{ height: `${Math.max(8, pct)}%` }}
+                          />
+                        </div>
+                        <span className="text-[9px] text-zinc-400 tabular-nums">
+                          {display}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Disconnect Garmin Confirmation Modal */}
       {confirmGarminDisconnectOpen && (
