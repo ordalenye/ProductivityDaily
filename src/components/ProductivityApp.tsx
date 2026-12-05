@@ -25,6 +25,9 @@ import type {
   CountdownUnit,
   FitnessGoals,
   FocusSession,
+  GarminConnectionPublic,
+  GarminDailyMetrics,
+  GarminRegion,
   HomeReminder,
   StravaActivity,
   StravaConnectionPublic,
@@ -55,6 +58,7 @@ import {
   deleteHomeRemindersBatchInCloud,
   loadCloudState,
   saveFitnessActivitiesBatchToCloud,
+  saveGarminMetricsBatchToCloud,
   saveSessionsBatchToCloud,
   saveUserSettingsToCloud,
   upsertAssessmentInCloud,
@@ -68,6 +72,7 @@ import { formatStudyDuration } from "@/lib/focusUtils";
 import {
   DEFAULT_FITNESS_GOALS,
   generateDemoActivities,
+  generateDemoGarminMetrics,
   isFitnessReminder,
   normalizeFitnessGoals,
 } from "@/lib/fitnessUtils";
@@ -92,6 +97,7 @@ function storageKeysForUser(userId: string) {
     homeReminders: `proddaily_home_reminders_v1_${userId}`,
     focusSessions: `proddaily_focus_sessions_v1_${userId}`,
     fitnessActivities: `proddaily_fitness_activities_v1_${userId}`,
+    garminMetrics: `proddaily_garmin_metrics_v1_${userId}`,
     fitnessGoals: `proddaily_fitness_goals_v1_${userId}`,
     countdownUnit: `proddaily_assessment_unit_v1_${userId}`,
     lastAssessmentNotified: `proddaily_assessment_notified_v1_${userId}`,
@@ -149,6 +155,11 @@ export function ProductivityApp() {
     string | null
   >(null);
   const [stravaConnecting, setStravaConnecting] = useState(false);
+  const [garminMetrics, setGarminMetrics] = useState<GarminDailyMetrics[]>([]);
+  const [garminConnection, setGarminConnection] =
+    useState<GarminConnectionPublic | null>(null);
+  const [garminSyncing, setGarminSyncing] = useState(false);
+  const [garminConnecting, setGarminConnecting] = useState(false);
   const [countdownUnit, setCountdownUnit] =
     useState<CountdownUnit>("days-hours");
   const [icsUrl, setIcsUrl] = useState<string>("");
@@ -173,6 +184,7 @@ export function ProductivityApp() {
   const homeRemindersRef = useRef<HomeReminder[]>(homeReminders);
   const focusSessionsRef = useRef<FocusSession[]>(focusSessions);
   const fitnessActivitiesRef = useRef<StravaActivity[]>(fitnessActivities);
+  const garminMetricsRef = useRef<GarminDailyMetrics[]>(garminMetrics);
   const autoCompletedTodayRef = useRef<Set<string>>(new Set());
   const toastTimerRef = useRef<number | null>(null);
 
@@ -195,6 +207,10 @@ export function ProductivityApp() {
   useEffect(() => {
     fitnessActivitiesRef.current = fitnessActivities;
   }, [fitnessActivities]);
+
+  useEffect(() => {
+    garminMetricsRef.current = garminMetrics;
+  }, [garminMetrics]);
 
   const showToast = useCallback(
     (variant: "success" | "error", title: string, subtitle?: string) => {
@@ -339,6 +355,18 @@ export function ProductivityApp() {
         fitnessActivitiesRef.current = [];
       }
 
+      const storedGarmin = window.localStorage.getItem(keys.garminMetrics);
+      if (storedGarmin) {
+        const parsedGarmin = JSON.parse(storedGarmin) as GarminDailyMetrics[];
+        if (Array.isArray(parsedGarmin)) {
+          setGarminMetrics(parsedGarmin);
+          garminMetricsRef.current = parsedGarmin;
+        }
+      } else {
+        setGarminMetrics([]);
+        garminMetricsRef.current = [];
+      }
+
       const storedGoals = window.localStorage.getItem(keys.fitnessGoals);
       if (storedGoals) {
         setFitnessGoals(
@@ -412,11 +440,16 @@ export function ProductivityApp() {
         focusSessionsRef.current = cloud.focusSessions;
         setFitnessActivities(cloud.fitnessActivities);
         fitnessActivitiesRef.current = cloud.fitnessActivities;
+        setGarminMetrics(cloud.garminMetrics);
+        garminMetricsRef.current = cloud.garminMetrics;
         if (cloud.settings?.fitnessGoals) {
           setFitnessGoals(normalizeFitnessGoals(cloud.settings.fitnessGoals));
         }
         if (cloud.settings?.strava !== undefined) {
           setStravaConnection(cloud.settings.strava);
+        }
+        if (cloud.settings?.garmin !== undefined) {
+          setGarminConnection(cloud.settings.garmin);
         }
       })
       .catch((err: unknown) => {
@@ -493,6 +526,19 @@ export function ProductivityApp() {
       // Ignore storage quota issues
     }
   }, [fitnessActivities, userId, hydratedUserId]);
+
+  useEffect(() => {
+    if (!userId || hydratedUserId !== userId) return;
+    const keys = storageKeysForUser(userId);
+    try {
+      window.localStorage.setItem(
+        keys.garminMetrics,
+        JSON.stringify(garminMetrics)
+      );
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [garminMetrics, userId, hydratedUserId]);
 
   useEffect(() => {
     if (!userId || hydratedUserId !== userId) return;
@@ -1713,6 +1759,164 @@ export function ProductivityApp() {
     showToast("success", "Sample Data Cleared", "Removed demo workouts.");
   };
 
+  const handleConnectGarmin = async (
+    apiKey: string,
+    region: GarminRegion = "global"
+  ): Promise<boolean> => {
+    setGarminConnecting(true);
+    try {
+      const idToken = await auth.getIdToken();
+      if (!idToken) {
+        showToast("error", "Not Signed In", "Please sign in to connect Garmin.");
+        return false;
+      }
+      const res = await fetch("/api/garmin/connect", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ apiKey, region }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        connection?: GarminConnectionPublic;
+        metrics?: GarminDailyMetrics[];
+        warnings?: string[];
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.connection) {
+        showToast(
+          "error",
+          "Garmin Connect Failed",
+          data.error || "Check your Personal API Key and try again."
+        );
+        return false;
+      }
+      setGarminConnection(data.connection);
+      if (Array.isArray(data.metrics)) {
+        setGarminMetrics(data.metrics);
+        garminMetricsRef.current = data.metrics;
+      }
+      showToast(
+        "success",
+        "Garmin Connected",
+        data.metrics && data.metrics.length > 0
+          ? `Synced ${data.metrics.length} days of recovery data.`
+          : "Personal API key verified and saved."
+      );
+      return true;
+    } catch (err) {
+      showToast(
+        "error",
+        "Garmin Connect Failed",
+        err instanceof Error ? err.message : "Network error."
+      );
+      return false;
+    } finally {
+      setGarminConnecting(false);
+    }
+  };
+
+  const handleSyncGarmin = async () => {
+    setGarminSyncing(true);
+    try {
+      const idToken = await auth.getIdToken();
+      if (!idToken) {
+        showToast("error", "Not Signed In", "Please sign in to sync Garmin.");
+        return;
+      }
+      const res = await fetch("/api/garmin/sync", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ daysBack: 14 }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        metrics?: GarminDailyMetrics[];
+        syncedCount?: number;
+        lastSyncedAt?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !Array.isArray(data.metrics)) {
+        showToast(
+          "error",
+          "Garmin Sync Failed",
+          data.error || "Could not pull Garmin wellness data."
+        );
+        return;
+      }
+      setGarminMetrics(data.metrics);
+      garminMetricsRef.current = data.metrics;
+      setGarminConnection((prev) => ({
+        ...(prev ?? { connected: true }),
+        connected: true,
+        lastSyncedAt: data.lastSyncedAt ?? new Date().toISOString(),
+      }));
+      showToast(
+        "success",
+        "Garmin Synced",
+        `Updated ${data.syncedCount ?? data.metrics.length} days of recovery metrics.`
+      );
+    } catch (err) {
+      showToast(
+        "error",
+        "Garmin Sync Failed",
+        err instanceof Error ? err.message : "Network error."
+      );
+    } finally {
+      setGarminSyncing(false);
+    }
+  };
+
+  const handleDisconnectGarmin = async () => {
+    try {
+      const idToken = await auth.getIdToken();
+      if (idToken) {
+        await fetch("/api/garmin/disconnect", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+      }
+      setGarminConnection({ connected: false, lastSyncedAt: null });
+      showToast("success", "Garmin Disconnected", "Personal API key removed.");
+    } catch {
+      showToast("error", "Disconnect Failed", "Could not unlink Garmin.");
+    }
+  };
+
+  const handleLoadDemoGarmin = () => {
+    const demo = generateDemoGarminMetrics(getRelativeDateISO(0));
+    setGarminMetrics(demo);
+    garminMetricsRef.current = demo;
+    saveGarminMetricsBatchToCloud(userId, demo).catch(() => {});
+    showToast(
+      "success",
+      "Sample Recovery Loaded",
+      "Preview Sleep, Body Battery, HRV, Stress & Steps."
+    );
+  };
+
+  const handleClearDemoGarmin = () => {
+    const demoDates = garminMetricsRef.current
+      .filter((m) => m.source === "demo")
+      .map((m) => m.date);
+    const remaining = garminMetricsRef.current.filter(
+      (m) => m.source !== "demo"
+    );
+    setGarminMetrics(remaining);
+    garminMetricsRef.current = remaining;
+    if (demoDates.length > 0) {
+      saveGarminMetricsBatchToCloud(userId, [], {
+        removeDates: demoDates,
+      }).catch(() => {});
+    }
+    showToast("success", "Sample Recovery Cleared", "Removed demo Garmin data.");
+  };
+
   const handleOpenModule = (
     moduleKey: ActiveWorkspaceModule,
     uniTab?: TabKey
@@ -1914,6 +2118,15 @@ export function ProductivityApp() {
             onConnectStrava={handleConnectStrava}
             onSyncStrava={handleSyncStrava}
             onDisconnectStrava={handleDisconnectStrava}
+            garmin={garminConnection}
+            garminMetrics={garminMetrics}
+            garminSyncing={garminSyncing}
+            garminConnecting={garminConnecting}
+            onConnectGarmin={handleConnectGarmin}
+            onSyncGarmin={handleSyncGarmin}
+            onDisconnectGarmin={handleDisconnectGarmin}
+            onLoadDemoGarmin={handleLoadDemoGarmin}
+            onClearDemoGarmin={handleClearDemoGarmin}
             onSaveGoals={handleSaveFitnessGoals}
             onLoadDemoActivities={handleLoadDemoActivities}
             onClearDemoActivities={handleClearDemoActivities}

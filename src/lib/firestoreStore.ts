@@ -14,6 +14,7 @@ import type {
   AttendanceStatus,
   FocusSession,
   FocusTimerMode,
+  GarminDailyMetrics,
   HomeReminder,
   ReminderPriority,
   StoredPushSubscription,
@@ -76,6 +77,12 @@ function getFitnessActivitiesCollectionRef(userId: string) {
   return collection(db, "users", userId, "fitnessActivities");
 }
 
+function getGarminDailyCollectionRef(userId: string) {
+  const db = getFirestoreDb();
+  if (!db || !userId) return null;
+  return collection(db, "users", userId, "garminDaily");
+}
+
 function normalizeFocusMode(value: unknown): FocusTimerMode {
   if (value === "pomodoro" || value === "stopwatch" || value === "manual") {
     return value;
@@ -96,6 +103,7 @@ export interface LoadedCloudState {
   homeReminders: HomeReminder[];
   focusSessions: FocusSession[];
   fitnessActivities: StravaActivity[];
+  garminMetrics: GarminDailyMetrics[];
 }
 
 /**
@@ -112,6 +120,7 @@ export async function loadCloudState(userId: string): Promise<LoadedCloudState> 
       homeReminders: [],
       focusSessions: [],
       fitnessActivities: [],
+      garminMetrics: [],
     };
   }
 
@@ -121,13 +130,15 @@ export async function loadCloudState(userId: string): Promise<LoadedCloudState> 
   const homeRemindersRef = getHomeRemindersCollectionRef(userId);
   const focusSessionsRef = getFocusSessionsCollectionRef(userId);
   const fitnessActivitiesRef = getFitnessActivitiesCollectionRef(userId);
+  const garminDailyRef = getGarminDailyCollectionRef(userId);
   if (
     !userRef ||
     !sessionsRef ||
     !assessmentsRef ||
     !homeRemindersRef ||
     !focusSessionsRef ||
-    !fitnessActivitiesRef
+    !fitnessActivitiesRef ||
+    !garminDailyRef
   ) {
     return {
       connected: false,
@@ -137,6 +148,7 @@ export async function loadCloudState(userId: string): Promise<LoadedCloudState> 
       homeReminders: [],
       focusSessions: [],
       fitnessActivities: [],
+      garminMetrics: [],
     };
   }
 
@@ -147,6 +159,7 @@ export async function loadCloudState(userId: string): Promise<LoadedCloudState> 
     homeRemindersSnap,
     focusSessionsSnap,
     fitnessActivitiesSnap,
+    garminDailySnap,
   ] = await Promise.all([
     getDoc(userRef),
     getDocs(sessionsRef),
@@ -154,6 +167,7 @@ export async function loadCloudState(userId: string): Promise<LoadedCloudState> 
     getDocs(homeRemindersRef),
     getDocs(focusSessionsRef),
     getDocs(fitnessActivitiesRef),
+    getDocs(garminDailyRef),
   ]);
 
   const settings = userSnap.exists()
@@ -319,6 +333,69 @@ export async function loadCloudState(userId: string): Promise<LoadedCloudState> 
     )
   );
 
+  const garminMetrics: GarminDailyMetrics[] = [];
+  garminDailySnap.forEach((docSnap) => {
+    const data = docSnap.data() as Partial<GarminDailyMetrics>;
+    if (!data.date) return;
+    garminMetrics.push({
+      date: data.date,
+      sleepSeconds:
+        typeof data.sleepSeconds === "number" ? data.sleepSeconds : undefined,
+      sleepScore:
+        typeof data.sleepScore === "number" ? data.sleepScore : undefined,
+      deepSleepSeconds:
+        typeof data.deepSleepSeconds === "number"
+          ? data.deepSleepSeconds
+          : undefined,
+      lightSleepSeconds:
+        typeof data.lightSleepSeconds === "number"
+          ? data.lightSleepSeconds
+          : undefined,
+      remSleepSeconds:
+        typeof data.remSleepSeconds === "number"
+          ? data.remSleepSeconds
+          : undefined,
+      awakeSleepSeconds:
+        typeof data.awakeSleepSeconds === "number"
+          ? data.awakeSleepSeconds
+          : undefined,
+      bodyBatteryMax:
+        typeof data.bodyBatteryMax === "number"
+          ? data.bodyBatteryMax
+          : undefined,
+      bodyBatteryMin:
+        typeof data.bodyBatteryMin === "number"
+          ? data.bodyBatteryMin
+          : undefined,
+      bodyBatteryCurrent:
+        typeof data.bodyBatteryCurrent === "number"
+          ? data.bodyBatteryCurrent
+          : undefined,
+      bodyBatteryCharged:
+        typeof data.bodyBatteryCharged === "number"
+          ? data.bodyBatteryCharged
+          : undefined,
+      bodyBatteryDrained:
+        typeof data.bodyBatteryDrained === "number"
+          ? data.bodyBatteryDrained
+          : undefined,
+      hrvAvg: typeof data.hrvAvg === "number" ? data.hrvAvg : undefined,
+      hrvStatus: typeof data.hrvStatus === "string" ? data.hrvStatus : undefined,
+      restingHeartRate:
+        typeof data.restingHeartRate === "number"
+          ? data.restingHeartRate
+          : undefined,
+      stressAvg:
+        typeof data.stressAvg === "number" ? data.stressAvg : undefined,
+      steps: typeof data.steps === "number" ? data.steps : undefined,
+      stepsGoal: typeof data.stepsGoal === "number" ? data.stepsGoal : undefined,
+      source: data.source === "demo" ? "demo" : "garmin",
+      updatedAt: data.updatedAt,
+    });
+  });
+
+  garminMetrics.sort((a, b) => b.date.localeCompare(a.date));
+
   return {
     connected: true,
     settings,
@@ -327,6 +404,7 @@ export async function loadCloudState(userId: string): Promise<LoadedCloudState> 
     homeReminders,
     focusSessions,
     fitnessActivities,
+    garminMetrics,
   };
 }
 
@@ -759,6 +837,62 @@ export async function saveFitnessActivitiesBatchToCloud(
           ref,
           stripUndefined({
             ...op.activity,
+            updatedAt: nowIso,
+          }),
+          { merge: true }
+        );
+      }
+    }
+    await batch.commit();
+  }
+
+  return true;
+}
+
+/**
+ * Batch-writes Garmin daily wellness metrics to `users/{userId}/garminDaily`.
+ */
+export async function saveGarminMetricsBatchToCloud(
+  userId: string,
+  metrics: GarminDailyMetrics[],
+  options: { removeDates?: string[] } = {}
+): Promise<boolean> {
+  const db = getFirestoreDb();
+  if (!db || !userId) return false;
+
+  const ops: Array<
+    | { kind: "set"; metric: GarminDailyMetrics }
+    | { kind: "delete"; date: string }
+  > = [];
+
+  for (const date of options.removeDates ?? []) {
+    ops.push({ kind: "delete", date });
+  }
+  for (const metric of metrics) {
+    ops.push({ kind: "set", metric });
+  }
+
+  const CHUNK_SIZE = 450;
+  const nowIso = new Date().toISOString();
+
+  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    const chunk = ops.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const op of chunk) {
+      const ref = doc(
+        db,
+        "users",
+        userId,
+        "garminDaily",
+        toFirestoreDocId(op.kind === "set" ? op.metric.date : op.date)
+      );
+      if (op.kind === "delete") {
+        batch.delete(ref);
+      } else {
+        batch.set(
+          ref,
+          stripUndefined({
+            ...op.metric,
             updatedAt: nowIso,
           }),
           { merge: true }

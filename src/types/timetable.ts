@@ -169,6 +169,52 @@ export interface StravaConnectionPublic {
   lastSyncedAt?: string | null;
 }
 
+export type GarminRegion = "global" | "cn";
+
+export interface GarminConnectionPublic {
+  connected: boolean;
+  region?: GarminRegion;
+  /** Masked tail of the Personal API key, e.g. "••••4f9a" */
+  keyHint?: string;
+  connectedAt?: string;
+  lastSyncedAt?: string | null;
+}
+
+export interface GarminDailyMetrics {
+  /** Local YYYY-MM-DD calendar date */
+  date: string;
+  /** Total sleep duration in seconds */
+  sleepSeconds?: number;
+  /** Garmin 0–100 overall sleep score */
+  sleepScore?: number;
+  deepSleepSeconds?: number;
+  lightSleepSeconds?: number;
+  remSleepSeconds?: number;
+  awakeSleepSeconds?: number;
+  /** Peak Body Battery for the day (0–100) */
+  bodyBatteryMax?: number;
+  /** Lowest Body Battery for the day (0–100) */
+  bodyBatteryMin?: number;
+  /** Most recent / end-of-day Body Battery value (0–100) */
+  bodyBatteryCurrent?: number;
+  bodyBatteryCharged?: number;
+  bodyBatteryDrained?: number;
+  /** Overnight HRV average in ms */
+  hrvAvg?: number;
+  /** Garmin HRV status label (e.g. BALANCED, UNBALANCED, LOW) */
+  hrvStatus?: string;
+  /** Resting heart rate in bpm */
+  restingHeartRate?: number;
+  /** Average daily stress level (0–100) */
+  stressAvg?: number;
+  /** Total daily steps */
+  steps?: number;
+  /** Daily step goal */
+  stepsGoal?: number;
+  source: "garmin" | "demo";
+  updatedAt?: string;
+}
+
 export interface UserSettingsDoc {
   icsUrl: string;
   lastSyncedAt: string | null;
@@ -177,6 +223,7 @@ export interface UserSettingsDoc {
   assessmentCountdownUnit?: CountdownUnit;
   fitnessGoals?: FitnessGoals;
   strava?: StravaConnectionPublic;
+  garmin?: GarminConnectionPublic;
   updatedAt: string;
 }
 

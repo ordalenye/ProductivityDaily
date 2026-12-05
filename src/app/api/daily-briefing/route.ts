@@ -16,10 +16,13 @@ import { formatAssessmentReminderNotification } from "@/lib/assessmentUtils";
 import { formatHomeReminderNotification } from "@/lib/homeReminderUtils";
 import {
   formatFitnessBriefingNudge,
+  formatGarminBriefingNudge,
   normalizeFitnessGoals,
 } from "@/lib/fitnessUtils";
+import { syncGarminMetricsForUser } from "@/lib/garminServer";
 import type {
   Assessment,
+  GarminDailyMetrics,
   HomeReminder,
   ReminderPriority,
   StravaActivity,
@@ -232,6 +235,40 @@ async function handleDailyBriefing(request: Request) {
           }
         } catch {
           // Continue with standard briefing if fitness lookup fails
+        }
+
+        // Append Garmin recovery summary if user has Garmin connected or synced metrics
+        try {
+          let garminMetrics: GarminDailyMetrics[] = [];
+          if (settings.garmin?.connected) {
+            try {
+              const synced = await syncGarminMetricsForUser(userId, {
+                daysBack: 2,
+              });
+              garminMetrics = synced.metrics;
+            } catch {
+              // Fall back to cached Firestore metrics if Garmin API is temporarily unreachable
+            }
+          }
+          if (garminMetrics.length === 0) {
+            const garminSnap = await userDoc.ref
+              .collection("garminDaily")
+              .get();
+            garminSnap.forEach((docSnap) => {
+              const d = docSnap.data() as Partial<GarminDailyMetrics>;
+              if (!d.date || d.source === "demo") return;
+              garminMetrics.push(d as GarminDailyMetrics);
+            });
+          }
+          const garminNudge = formatGarminBriefingNudge(
+            garminMetrics,
+            todayIso
+          );
+          if (garminNudge) {
+            briefingBody = `${briefingBody} · ${garminNudge}`;
+          }
+        } catch {
+          // Continue without Garmin summary if lookup fails
         }
 
         await sendWebPushNotification(subscription, {

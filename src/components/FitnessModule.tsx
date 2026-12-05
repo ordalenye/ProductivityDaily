@@ -3,14 +3,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  BatteryCharging,
   Bike,
   Check,
   Clock,
   Dumbbell,
+  Eye,
+  EyeOff,
   Flame,
   Footprints,
   Heart,
+  HeartPulse,
+  KeyRound,
   Link2,
+  Moon,
   Mountain,
   RefreshCw,
   SlidersHorizontal,
@@ -18,11 +24,15 @@ import {
   Target,
   Trash2,
   Unlink,
+  Watch,
   X,
 } from "lucide-react";
 import type {
   FitnessGoals,
   FocusSession,
+  GarminConnectionPublic,
+  GarminDailyMetrics,
+  GarminRegion,
   StravaActivity,
   StravaConnectionPublic,
 } from "@/types/timetable";
@@ -31,9 +41,13 @@ import {
   classifySport,
   formatDistanceKm,
   formatPace,
+  formatSleepDuration,
   formatSportLabel,
   formatWorkoutDuration,
   getActivityHeatmapDays,
+  getGarminReadinessBadge,
+  getGarminSleepFocusInsight,
+  getLatestGarminMetric,
   getMindBodyBalance,
   getWeeklyFitnessStats,
   getWeeklyGoalStreak,
@@ -51,6 +65,15 @@ interface FitnessModuleProps {
   onConnectStrava: () => Promise<void>;
   onSyncStrava: (options?: { fullBackfill?: boolean }) => Promise<void>;
   onDisconnectStrava: () => Promise<void>;
+  garmin: GarminConnectionPublic | null;
+  garminMetrics: GarminDailyMetrics[];
+  garminSyncing: boolean;
+  garminConnecting: boolean;
+  onConnectGarmin: (apiKey: string, region?: GarminRegion) => Promise<boolean>;
+  onSyncGarmin: () => Promise<void>;
+  onDisconnectGarmin: () => Promise<void>;
+  onLoadDemoGarmin: () => void;
+  onClearDemoGarmin: () => void;
   onSaveGoals: (next: FitnessGoals) => void;
   onLoadDemoActivities: () => void;
   onClearDemoActivities: () => void;
@@ -100,6 +123,15 @@ export function FitnessModule({
   onConnectStrava,
   onSyncStrava,
   onDisconnectStrava,
+  garmin,
+  garminMetrics,
+  garminSyncing,
+  garminConnecting,
+  onConnectGarmin,
+  onSyncGarmin,
+  onDisconnectGarmin,
+  onLoadDemoGarmin,
+  onClearDemoGarmin,
   onSaveGoals,
   onLoadDemoActivities,
   onClearDemoActivities,
@@ -115,14 +147,68 @@ export function FitnessModule({
   const [editingGoals, setEditingGoals] = useState(false);
   const [confirmDisconnectOpen, setConfirmDisconnectOpen] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [confirmGarminDisconnectOpen, setConfirmGarminDisconnectOpen] =
+    useState(false);
+  const [garminDisconnecting, setGarminDisconnecting] = useState(false);
+  const [garminKeyInput, setGarminKeyInput] = useState("");
+  const [garminKeyVisible, setGarminKeyVisible] = useState(false);
+  const [garminRegion, setGarminRegion] = useState<GarminRegion>("global");
+  const [showGarminHelp, setShowGarminHelp] = useState(false);
+  const [showGarminForm, setShowGarminForm] = useState(false);
   const [draftGoals, setDraftGoals] = useState<FitnessGoals>(goals);
   const [showSetupHelp, setShowSetupHelp] = useState(false);
 
   const isConnected = Boolean(strava?.connected);
+  const isGarminConnected = Boolean(garmin?.connected);
   const hasDemoData = useMemo(
     () => activities.some((a) => a.source === "demo"),
     [activities]
   );
+  const hasDemoGarmin = useMemo(
+    () => garminMetrics.some((m) => m.source === "demo"),
+    [garminMetrics]
+  );
+
+  const latestGarmin = useMemo(
+    () => getLatestGarminMetric(garminMetrics, todayIso),
+    [garminMetrics, todayIso]
+  );
+
+  const garminReadiness = useMemo(
+    () => getGarminReadinessBadge(latestGarmin),
+    [latestGarmin]
+  );
+
+  const recentGarmin7 = useMemo(() => {
+    return [...garminMetrics]
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .slice(-7);
+  }, [garminMetrics]);
+
+  const sleepFocusInsight = useMemo(
+    () => getGarminSleepFocusInsight(garminMetrics, focusSessions),
+    [garminMetrics, focusSessions]
+  );
+
+  const garminLastSyncedLabel = useMemo(() => {
+    if (!garmin?.lastSyncedAt) return null;
+    const d = new Date(garmin.lastSyncedAt);
+    if (Number.isNaN(d.getTime())) return garmin.lastSyncedAt;
+    return d.toLocaleTimeString("en-GB", {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }, [garmin?.lastSyncedAt]);
+
+  const handleGarminConnectSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!garminKeyInput.trim()) return;
+    const ok = await onConnectGarmin(garminKeyInput.trim(), garminRegion);
+    if (ok) {
+      setGarminKeyInput("");
+      setShowGarminForm(false);
+    }
+  };
 
   const weeklyStats = useMemo(
     () => getWeeklyFitnessStats(activities, todayIso, goals),
@@ -235,13 +321,13 @@ export function FitnessModule({
       <header className="flex items-start justify-between gap-3">
         <div>
           <p className="text-xs font-medium uppercase tracking-wider text-orange-400">
-            Strava · Hevy Sync
+            Strava · Hevy · Garmin
           </p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-zinc-50">
             Fitness
           </h1>
           <p className="mt-0.5 text-xs text-zinc-400">
-            Auto-tracked workouts, weekly goals &amp; mind-body balance.
+            Auto-tracked workouts, recovery telemetry &amp; mind-body balance.
           </p>
         </div>
 
@@ -408,6 +494,473 @@ export function FitnessModule({
           </div>
         )}
       </section>
+
+      {/* Garmin Connect Card */}
+      <section className="rounded-2xl border border-cyan-400/25 bg-gradient-to-br from-cyan-500/[0.10] via-zinc-900/95 to-zinc-900/95 p-4 shadow-lg shadow-black/25">
+        {isGarminConnected ? (
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-400/30 bg-cyan-500/20 text-cyan-300">
+                <Watch className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                  <p className="truncate text-sm font-semibold text-zinc-50">
+                    Garmin Connected
+                  </p>
+                  {garmin?.keyHint && (
+                    <span className="rounded-md border border-white/10 bg-zinc-950/70 px-1.5 py-0.5 text-[10px] font-mono text-zinc-400">
+                      {garmin.keyHint}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-zinc-400">
+                  {garminLastSyncedLabel
+                    ? `Recovery synced at ${garminLastSyncedLabel}`
+                    : "Personal API linked · ready to sync"}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onSyncGarmin()}
+                disabled={garminSyncing}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-cyan-500 px-3 text-xs font-semibold text-zinc-950 shadow-sm shadow-cyan-500/25 transition active:scale-95 hover:bg-cyan-400 disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${garminSyncing ? "animate-spin" : ""}`}
+                />
+                {garminSyncing ? "Syncing" : "Sync"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmGarminDisconnectOpen(true)}
+                aria-label="Disconnect Garmin"
+                title="Disconnect Garmin"
+                className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-zinc-950/70 text-zinc-400 transition active:scale-95 hover:border-rose-400/35 hover:text-rose-300"
+              >
+                <Unlink className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-400/30 bg-cyan-500/20 text-cyan-300">
+                <Watch className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2 className="text-sm font-semibold text-zinc-50">
+                  Connect Garmin Recovery
+                </h2>
+                <p className="mt-0.5 text-xs leading-relaxed text-zinc-400">
+                  Pull Sleep, Body Battery, HRV, Resting HR, Stress &amp; Steps
+                  via Garmin&apos;s official Personal API Key.
+                </p>
+              </div>
+            </div>
+
+            {showGarminForm ? (
+              <form
+                onSubmit={handleGarminConnectSubmit}
+                className="space-y-2.5 rounded-xl border border-white/10 bg-zinc-950/70 p-3"
+              >
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-medium text-zinc-300">
+                    Garmin Personal API Key
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={garminKeyVisible ? "text" : "password"}
+                      value={garminKeyInput}
+                      onChange={(e) => setGarminKeyInput(e.target.value)}
+                      placeholder="Paste your Garmin Personal API Key..."
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="w-full rounded-xl border border-white/10 bg-zinc-900 py-2 pl-3 pr-9 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-cyan-400/50 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setGarminKeyVisible((v) => !v)}
+                      aria-label={
+                        garminKeyVisible ? "Hide API key" : "Show API key"
+                      }
+                      className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-zinc-400 hover:text-zinc-200"
+                    >
+                      {garminKeyVisible ? (
+                        <EyeOff className="h-3.5 w-3.5" />
+                      ) : (
+                        <Eye className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-zinc-900 p-0.5 text-[10px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setGarminRegion("global")}
+                      className={`rounded-md px-2 py-1 transition ${
+                        garminRegion === "global"
+                          ? "bg-cyan-500 text-zinc-950"
+                          : "text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      Global
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGarminRegion("cn")}
+                      className={`rounded-md px-2 py-1 transition ${
+                        garminRegion === "cn"
+                          ? "bg-cyan-500 text-zinc-950"
+                          : "text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      China (.cn)
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowGarminForm(false);
+                        setGarminKeyInput("");
+                      }}
+                      className="rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={garminConnecting || !garminKeyInput.trim()}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 transition active:scale-95 hover:bg-cyan-400 disabled:opacity-50"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      {garminConnecting ? "Verifying..." : "Save & Sync"}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowGarminForm(true)}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-cyan-500 px-3.5 text-xs font-semibold text-zinc-950 shadow-sm shadow-cyan-500/25 transition active:scale-95 hover:bg-cyan-400"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  Connect Garmin Key
+                </button>
+
+                {hasDemoGarmin ? (
+                  <button
+                    type="button"
+                    onClick={onClearDemoGarmin}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/10 bg-zinc-950/70 px-3 text-xs font-medium text-zinc-300 transition active:scale-95 hover:border-rose-400/30 hover:text-rose-300"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Clear Sample
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onLoadDemoGarmin}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-cyan-400/30 bg-cyan-500/10 px-3 text-xs font-semibold text-cyan-200 transition active:scale-95 hover:bg-cyan-500/20"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Preview Recovery
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowGarminHelp((v) => !v)}
+                  className="ml-auto text-[11px] font-medium text-zinc-400 underline decoration-zinc-600 underline-offset-2 hover:text-zinc-200"
+                >
+                  {showGarminHelp ? "Hide guide" : "How to get key"}
+                </button>
+              </div>
+            )}
+
+            {showGarminHelp && (
+              <div className="rounded-xl border border-white/10 bg-zinc-950/80 p-3 text-[11px] leading-relaxed text-zinc-400">
+                <p className="font-semibold text-zinc-200">
+                  Garmin Personal API Key Setup
+                </p>
+                <ol className="mt-1.5 list-decimal space-y-1 pl-4">
+                  <li>
+                    Sign in to{" "}
+                    <span className="text-cyan-300">connect.garmin.com</span> on
+                    the web.
+                  </li>
+                  <li>
+                    Open <span className="text-zinc-200">Account Settings</span>{" "}
+                    &rarr;{" "}
+                    <span className="text-zinc-200">Personal API Key</span>.
+                  </li>
+                  <li>
+                    Generate a new key (30 days to 1 year) and copy it
+                    immediately.
+                  </li>
+                  <li>
+                    Paste it above — it is stored privately in your account and
+                    used read-only to sync Sleep, Body Battery, HRV, Stress &amp;
+                    Steps.
+                  </li>
+                </ol>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Garmin Morning Readiness & Recovery Card */}
+      {latestGarmin && (
+        <section className="rounded-2xl border border-white/10 bg-zinc-900/80 p-4 space-y-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                <Watch className="h-3.5 w-3.5 text-cyan-400" />
+                Recovery &amp; Readiness
+              </h2>
+              <p className="mt-0.5 text-[11px] text-zinc-500">
+                {latestGarmin.date === todayIso
+                  ? "Today"
+                  : formatShortDate(latestGarmin.date)}
+                {latestGarmin.source === "demo" ? " · Sample data" : ""}
+              </p>
+            </div>
+            <span
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
+                garminReadiness.tone === "emerald"
+                  ? "border-emerald-400/30 bg-emerald-500/15 text-emerald-200"
+                  : garminReadiness.tone === "cyan"
+                    ? "border-cyan-400/30 bg-cyan-500/15 text-cyan-200"
+                    : garminReadiness.tone === "amber"
+                      ? "border-amber-400/30 bg-amber-500/15 text-amber-200"
+                      : "border-rose-400/30 bg-rose-500/15 text-rose-200"
+              }`}
+            >
+              {garminReadiness.label}
+            </span>
+          </div>
+
+          {/* 2x2 Recovery Tiles */}
+          <div className="grid grid-cols-2 gap-2.5">
+            {/* Sleep */}
+            <div className="rounded-xl border border-white/[0.06] bg-zinc-950/70 p-3 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                <span className="inline-flex items-center gap-1">
+                  <Moon className="h-3.5 w-3.5 text-indigo-400" />
+                  Sleep
+                </span>
+                {latestGarmin.sleepScore !== undefined && (
+                  <span className="rounded-md bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-200 tabular-nums">
+                    {latestGarmin.sleepScore}/100
+                  </span>
+                )}
+              </div>
+              <p className="text-base font-semibold text-zinc-100 tabular-nums">
+                {formatSleepDuration(latestGarmin.sleepSeconds)}
+              </p>
+              {latestGarmin.sleepSeconds &&
+                latestGarmin.sleepSeconds > 0 &&
+                (latestGarmin.deepSleepSeconds ||
+                  latestGarmin.remSleepSeconds) && (
+                  <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                    <div
+                      className="bg-indigo-500"
+                      style={{
+                        width: `${Math.round(
+                          ((latestGarmin.deepSleepSeconds ?? 0) /
+                            latestGarmin.sleepSeconds) *
+                            100
+                        )}%`,
+                      }}
+                      title="Deep sleep"
+                    />
+                    <div
+                      className="bg-purple-400"
+                      style={{
+                        width: `${Math.round(
+                          ((latestGarmin.remSleepSeconds ?? 0) /
+                            latestGarmin.sleepSeconds) *
+                            100
+                        )}%`,
+                      }}
+                      title="REM sleep"
+                    />
+                    <div
+                      className="flex-1 bg-sky-400/60"
+                      title="Light sleep"
+                    />
+                  </div>
+                )}
+            </div>
+
+            {/* Body Battery */}
+            <div className="rounded-xl border border-white/[0.06] bg-zinc-950/70 p-3 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                <span className="inline-flex items-center gap-1">
+                  <BatteryCharging className="h-3.5 w-3.5 text-cyan-400" />
+                  Body Battery
+                </span>
+                {latestGarmin.bodyBatteryCurrent !== undefined && (
+                  <span className="text-[10px] text-zinc-400 tabular-nums">
+                    Now {latestGarmin.bodyBatteryCurrent}
+                  </span>
+                )}
+              </div>
+              <p className="text-base font-semibold text-zinc-100 tabular-nums">
+                {latestGarmin.bodyBatteryMax !== undefined
+                  ? `${latestGarmin.bodyBatteryMax}`
+                  : latestGarmin.bodyBatteryCurrent !== undefined
+                    ? `${latestGarmin.bodyBatteryCurrent}`
+                    : "—"}
+                <span className="ml-1 text-xs font-normal text-zinc-500">
+                  peak
+                </span>
+              </p>
+              {(latestGarmin.bodyBatteryCharged !== undefined ||
+                latestGarmin.bodyBatteryDrained !== undefined) && (
+                <p className="text-[10px] text-zinc-400 tabular-nums">
+                  {latestGarmin.bodyBatteryCharged !== undefined && (
+                    <span className="text-emerald-300">
+                      +{latestGarmin.bodyBatteryCharged}
+                    </span>
+                  )}
+                  {latestGarmin.bodyBatteryCharged !== undefined &&
+                    latestGarmin.bodyBatteryDrained !== undefined &&
+                    " · "}
+                  {latestGarmin.bodyBatteryDrained !== undefined && (
+                    <span className="text-amber-300">
+                      -{latestGarmin.bodyBatteryDrained}
+                    </span>
+                  )}
+                </p>
+              )}
+            </div>
+
+            {/* HRV & Resting HR */}
+            <div className="rounded-xl border border-white/[0.06] bg-zinc-950/70 p-3 space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                <span className="inline-flex items-center gap-1">
+                  <HeartPulse className="h-3.5 w-3.5 text-rose-400" />
+                  HRV / RHR
+                </span>
+                {latestGarmin.hrvStatus && (
+                  <span className="text-[9px] font-semibold uppercase tracking-wide text-emerald-300">
+                    {latestGarmin.hrvStatus}
+                  </span>
+                )}
+              </div>
+              <p className="text-base font-semibold text-zinc-100 tabular-nums">
+                {latestGarmin.hrvAvg !== undefined
+                  ? `${latestGarmin.hrvAvg} ms`
+                  : "—"}
+              </p>
+              <p className="text-[10px] text-zinc-400 tabular-nums">
+                {latestGarmin.restingHeartRate !== undefined
+                  ? `Resting HR: ${latestGarmin.restingHeartRate} bpm`
+                  : "Overnight recovery"}
+              </p>
+            </div>
+
+            {/* Steps & Stress */}
+            <div className="rounded-xl border border-white/[0.06] bg-zinc-950/70 p-3 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                <span className="inline-flex items-center gap-1">
+                  <Footprints className="h-3.5 w-3.5 text-emerald-400" />
+                  Steps
+                </span>
+                {latestGarmin.stressAvg !== undefined && (
+                  <span className="text-[10px] text-zinc-400 tabular-nums">
+                    Stress {latestGarmin.stressAvg}
+                  </span>
+                )}
+              </div>
+              <p className="text-base font-semibold text-zinc-100 tabular-nums">
+                {latestGarmin.steps !== undefined
+                  ? latestGarmin.steps.toLocaleString("en-GB")
+                  : "—"}
+              </p>
+              {latestGarmin.steps !== undefined && (
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-cyan-400"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.round(
+                          (latestGarmin.steps /
+                            Math.max(1000, latestGarmin.stepsGoal ?? 10000)) *
+                            100
+                        )
+                      )}%`,
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 7-Day Sleep Trend */}
+          {recentGarmin7.length >= 2 && (
+            <div className="space-y-1.5 pt-1">
+              <div className="flex items-center justify-between text-[10px] text-zinc-500">
+                <span className="font-medium uppercase tracking-wider">
+                  7-Day Sleep Trend
+                </span>
+                <span>Target: 7.5h+</span>
+              </div>
+              <div className="grid grid-cols-7 gap-1.5">
+                {recentGarmin7.map((day) => {
+                  const hours = (day.sleepSeconds ?? 0) / 3600;
+                  const pct = Math.min(100, Math.round((hours / 9) * 100));
+                  const barColor =
+                    hours >= 7.5
+                      ? "bg-cyan-400"
+                      : hours >= 6.5
+                        ? "bg-indigo-400"
+                        : "bg-amber-400/80";
+                  return (
+                    <div
+                      key={day.date}
+                      className="flex flex-col items-center gap-1"
+                      title={`${formatShortDate(day.date)}: ${formatSleepDuration(day.sleepSeconds)}${
+                        day.sleepScore ? ` (Score ${day.sleepScore})` : ""
+                      }`}
+                    >
+                      <div className="flex h-12 w-full items-end rounded-md bg-zinc-950/80 p-0.5">
+                        <div
+                          className={`w-full rounded-sm transition-all ${barColor}`}
+                          style={{ height: `${Math.max(8, pct)}%` }}
+                        />
+                      </div>
+                      <span className="text-[9px] text-zinc-500 tabular-nums">
+                        {hours > 0 ? `${hours.toFixed(1)}h` : "—"}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Sleep x Focus Insight */}
+          {sleepFocusInsight && (
+            <p className="rounded-xl border border-cyan-400/15 bg-zinc-950/60 px-3 py-2 text-[11px] leading-relaxed text-zinc-300">
+              {sleepFocusInsight}
+            </p>
+          )}
+        </section>
+      )}
 
       {/* Inline Goal Editor */}
       {editingGoals && (
@@ -1048,6 +1601,63 @@ export function FitnessModule({
           </div>
         )}
       </section>
+
+      {/* Disconnect Garmin Confirmation Modal */}
+      {confirmGarminDisconnectOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-4 backdrop-blur-sm sm:items-center"
+          onClick={() =>
+            !garminDisconnecting && setConfirmGarminDisconnectOpen(false)
+          }
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl border border-rose-400/30 bg-zinc-900 p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-rose-400/30 bg-rose-500/15 text-rose-300">
+                <Unlink className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-base font-semibold text-zinc-50">
+                  Unlink Garmin Personal API?
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+                  This removes your stored Garmin Personal API key and stops
+                  syncing recovery metrics. Already-synced history stays saved.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={garminDisconnecting}
+                onClick={() => setConfirmGarminDisconnectOpen(false)}
+                className="rounded-xl border border-white/10 bg-zinc-950 py-2.5 text-xs font-semibold text-zinc-300 transition active:scale-95 hover:bg-zinc-800 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={garminDisconnecting}
+                onClick={async () => {
+                  setGarminDisconnecting(true);
+                  try {
+                    await onDisconnectGarmin();
+                    setConfirmGarminDisconnectOpen(false);
+                  } finally {
+                    setGarminDisconnecting(false);
+                  }
+                }}
+                className="rounded-xl bg-rose-500 py-2.5 text-xs font-semibold text-white shadow-sm shadow-rose-500/25 transition active:scale-95 hover:bg-rose-400 disabled:opacity-50"
+              >
+                {garminDisconnecting ? "Unlinking..." : "Yes, Unlink"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Disconnect Strava Confirmation Modal */}
       {confirmDisconnectOpen && (

@@ -1,6 +1,7 @@
 import type {
   FitnessGoals,
   FocusSession,
+  GarminDailyMetrics,
   HomeReminder,
   StravaActivity,
 } from "@/types/timetable";
@@ -616,6 +617,274 @@ export function generateDemoActivities(todayIso: string): StravaActivity[] {
       distanceMeters: t.distanceMeters,
       totalElevationGain: t.elevation,
       averageHeartrate: t.hr,
+      source: "demo" as const,
+    };
+  });
+}
+
+export function formatSleepDuration(seconds?: number): string {
+  if (!seconds || seconds <= 0) return "—";
+  const totalMins = Math.round(seconds / 60);
+  const h = Math.floor(totalMins / 60);
+  const m = totalMins % 60;
+  return h > 0 ? `${h}h ${String(m).padStart(2, "0")}m` : `${m}m`;
+}
+
+export function getGarminReadinessBadge(metric: GarminDailyMetrics | null): {
+  label: string;
+  tone: "emerald" | "cyan" | "amber" | "rose";
+} {
+  if (!metric) return { label: "No data", tone: "cyan" };
+  const sleep = metric.sleepScore;
+  const bb = metric.bodyBatteryMax ?? metric.bodyBatteryCurrent;
+  const score =
+    sleep !== undefined && bb !== undefined
+      ? Math.round((sleep + bb) / 2)
+      : (sleep ?? bb ?? 0);
+
+  if (score >= 80) return { label: "Primed", tone: "emerald" };
+  if (score >= 65) return { label: "Ready", tone: "cyan" };
+  if (score >= 45) return { label: "Moderate", tone: "amber" };
+  return { label: "Recover", tone: "rose" };
+}
+
+/**
+ * Picks today's Garmin metric if present, otherwise the most recent synced day.
+ */
+export function getLatestGarminMetric(
+  metrics: GarminDailyMetrics[],
+  todayIso: string
+): GarminDailyMetrics | null {
+  if (metrics.length === 0) return null;
+  const today = metrics.find((m) => m.date === todayIso);
+  if (today) return today;
+  const sorted = [...metrics].sort((a, b) => b.date.localeCompare(a.date));
+  return sorted[0] ?? null;
+}
+
+/**
+ * Compares Study & Focus output on well-rested days (>= 7h sleep) vs shorter sleep days.
+ */
+export function getGarminSleepFocusInsight(
+  metrics: GarminDailyMetrics[],
+  focusSessions: FocusSession[]
+): string | null {
+  if (metrics.length < 3 || focusSessions.length === 0) return null;
+
+  const focusMinutesByDate = new Map<string, number>();
+  for (const s of focusSessions) {
+    focusMinutesByDate.set(
+      s.date,
+      (focusMinutesByDate.get(s.date) ?? 0) + (s.durationSeconds || 0) / 60
+    );
+  }
+
+  let restedTotal = 0;
+  let restedDays = 0;
+  let shortTotal = 0;
+  let shortDays = 0;
+
+  for (const m of metrics) {
+    if (!m.sleepSeconds) continue;
+    const mins = focusMinutesByDate.get(m.date);
+    if (!mins || mins <= 0) continue;
+    if (m.sleepSeconds >= 7 * 3600) {
+      restedTotal += mins;
+      restedDays += 1;
+    } else {
+      shortTotal += mins;
+      shortDays += 1;
+    }
+  }
+
+  if (restedDays >= 2 && shortDays >= 1) {
+    const restedAvg = Math.round(restedTotal / restedDays);
+    const shortAvg = Math.round(shortTotal / shortDays);
+    if (restedAvg > shortAvg + 10) {
+      const pct = Math.round(((restedAvg - shortAvg) / Math.max(1, shortAvg)) * 100);
+      return `On 7h+ sleep days you average ${restedAvg}m of Focus (+${pct}% vs shorter nights).`;
+    }
+  }
+
+  const recent7 = metrics.slice(0, 7).filter((m) => (m.sleepSeconds ?? 0) > 0);
+  if (recent7.length >= 3) {
+    const avgSec =
+      recent7.reduce((sum, m) => sum + (m.sleepSeconds ?? 0), 0) / recent7.length;
+    if (avgSec < 6.75 * 3600) {
+      return `7-day sleep avg is ${formatSleepDuration(avgSec)} — an earlier wind-down will boost study retention.`;
+    }
+    return `7-day sleep avg is ${formatSleepDuration(avgSec)} — solid recovery baseline for training & study.`;
+  }
+
+  return null;
+}
+
+/**
+ * Formats a concise Garmin recovery summary for the morning Daily Briefing push notification.
+ */
+export function formatGarminBriefingNudge(
+  metrics: GarminDailyMetrics[],
+  todayIso: string
+): string | null {
+  const yesterdayIso = shiftIsoDate(todayIso, -1);
+  const latest =
+    metrics.find((m) => m.date === todayIso) ??
+    metrics.find((m) => m.date === yesterdayIso) ??
+    null;
+  if (!latest) return null;
+
+  const parts: string[] = [];
+  if (latest.sleepSeconds && latest.sleepSeconds > 0) {
+    const scorePart = latest.sleepScore ? ` (${latest.sleepScore})` : "";
+    parts.push(`Sleep ${formatSleepDuration(latest.sleepSeconds)}${scorePart}`);
+  }
+  const bb = latest.bodyBatteryMax ?? latest.bodyBatteryCurrent;
+  if (bb !== undefined) {
+    parts.push(`Body Battery ${bb}`);
+  }
+  if (latest.hrvAvg !== undefined) {
+    parts.push(`HRV ${latest.hrvAvg}ms`);
+  }
+
+  if (parts.length === 0) return null;
+  return `Garmin: ${parts.join(" · ")}`;
+}
+
+/**
+ * Generates 7 days of realistic sample Garmin wellness metrics for previewing the Readiness UI.
+ */
+export function generateDemoGarminMetrics(
+  todayIso: string
+): GarminDailyMetrics[] {
+  const presets = [
+    {
+      offset: 0,
+      sleepH: 7.75,
+      score: 84,
+      bbMax: 91,
+      bbMin: 34,
+      bbCur: 76,
+      charged: 64,
+      drained: 15,
+      hrv: 68,
+      hrvStatus: "BALANCED",
+      rhr: 51,
+      stress: 26,
+      steps: 8420,
+    },
+    {
+      offset: -1,
+      sleepH: 7.2,
+      score: 77,
+      bbMax: 83,
+      bbMin: 22,
+      bbCur: 27,
+      charged: 56,
+      drained: 61,
+      hrv: 64,
+      hrvStatus: "BALANCED",
+      rhr: 53,
+      stress: 33,
+      steps: 11250,
+    },
+    {
+      offset: -2,
+      sleepH: 6.4,
+      score: 64,
+      bbMax: 72,
+      bbMin: 18,
+      bbCur: 24,
+      charged: 48,
+      drained: 54,
+      hrv: 57,
+      hrvStatus: "UNBALANCED",
+      rhr: 56,
+      stress: 41,
+      steps: 6890,
+    },
+    {
+      offset: -3,
+      sleepH: 8.1,
+      score: 89,
+      bbMax: 96,
+      bbMin: 31,
+      bbCur: 34,
+      charged: 72,
+      drained: 62,
+      hrv: 71,
+      hrvStatus: "BALANCED",
+      rhr: 50,
+      stress: 24,
+      steps: 10430,
+    },
+    {
+      offset: -4,
+      sleepH: 7.4,
+      score: 80,
+      bbMax: 86,
+      bbMin: 25,
+      bbCur: 29,
+      charged: 59,
+      drained: 57,
+      hrv: 66,
+      hrvStatus: "BALANCED",
+      rhr: 52,
+      stress: 29,
+      steps: 9310,
+    },
+    {
+      offset: -5,
+      sleepH: 6.9,
+      score: 73,
+      bbMax: 79,
+      bbMin: 21,
+      bbCur: 25,
+      charged: 53,
+      drained: 58,
+      hrv: 61,
+      hrvStatus: "BALANCED",
+      rhr: 54,
+      stress: 36,
+      steps: 12640,
+    },
+    {
+      offset: -6,
+      sleepH: 8.3,
+      score: 91,
+      bbMax: 98,
+      bbMin: 36,
+      bbCur: 40,
+      charged: 74,
+      drained: 58,
+      hrv: 73,
+      hrvStatus: "BALANCED",
+      rhr: 49,
+      stress: 21,
+      steps: 7850,
+    },
+  ];
+
+  return presets.map((p) => {
+    const sleepSeconds = Math.round(p.sleepH * 3600);
+    return {
+      date: shiftIsoDate(todayIso, p.offset),
+      sleepSeconds,
+      sleepScore: p.score,
+      deepSleepSeconds: Math.round(sleepSeconds * 0.2),
+      remSleepSeconds: Math.round(sleepSeconds * 0.24),
+      lightSleepSeconds: Math.round(sleepSeconds * 0.56),
+      awakeSleepSeconds: 720,
+      bodyBatteryMax: p.bbMax,
+      bodyBatteryMin: p.bbMin,
+      bodyBatteryCurrent: p.bbCur,
+      bodyBatteryCharged: p.charged,
+      bodyBatteryDrained: p.drained,
+      hrvAvg: p.hrv,
+      hrvStatus: p.hrvStatus,
+      restingHeartRate: p.rhr,
+      stressAvg: p.stress,
+      steps: p.steps,
+      stepsGoal: 10000,
       source: "demo" as const,
     };
   });
